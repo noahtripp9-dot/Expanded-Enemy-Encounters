@@ -1,4 +1,5 @@
 # EEE Phase 3: additive spawning proof of concept; original baseline remains untouched.
+# Warm-cache benchmark repeat trigger.
 name: EEE Infrastructure - Prototype 0.1 cached benchmark
 on:
   workflow_dispatch:
