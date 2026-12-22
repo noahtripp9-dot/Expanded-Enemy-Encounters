@@ -1,0 +1,223 @@
+name: EEE Prototype 0.2 - Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [eee/prototype-0.2]
+    paths: [".github/workflows/prototype-0.2.yml", "eee-overlay/**", "tests/**"]
+permissions:
+  contents: read
+concurrency:
+  group: eee-prototype-02
+  cancel-in-progress: false
+jobs:
+  generate-soh-otr:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+    - name: Git Checkout
+      uses: actions/checkout@v6
+      with:
+        repository: SenianBlast/Shipwright
+        ref: 93723ea26d89a7ad2562c3e1111f04f388815d7d
+        submodules: recursive
+        persist-credentials: false
+    - name: Verify exact source and dependency pins
+      shell: bash
+      run: |
+        set -eu
+        test "$(git rev-parse HEAD)" = 93723ea26d89a7ad2562c3e1111f04f388815d7d
+        test "$(git -C libultraship rev-parse HEAD)" = fdcaf6336776d24a6408d016b0a52243f108f250
+        test "$(git -C ZAPDTR rev-parse HEAD)" = ee3397a365c5f350a60538c88f0643f155944836
+        test "$(git -C OTRExporter rev-parse HEAD)" = 32e088e28c8cdd055d4bb8f3f219d33ad37963f3
+        git submodule status --recursive
+    - name: Check out EEE sources
+      uses: actions/checkout@v6
+      with:
+        path: eee-source
+        persist-credentials: false
+        sparse-checkout: |
+          eee-overlay
+          tests
+    - name: Test EEE visit policy
+      shell: bash
+      run: |
+        set -eu
+        g++ -std=c++17 -Wall -Wextra -Werror -Ieee-source/eee-overlay/soh/soh/Enhancements/ExtraModes eee-source/tests/eee-visit-test.cpp -o /tmp/eee-visit-test
+        /tmp/eee-visit-test
+    - name: Upload EEE source overlay
+      uses: actions/upload-artifact@v7
+      with:
+        name: eee-prototype-source
+        path: eee-source/eee-overlay/
+        if-no-files-found: error
+        retention-days: 7
+        overwrite: true
+    - name: Restore engine archive
+      id: engine-cache
+      uses: actions/cache@v4
+      with:
+        path: soh.o2r
+        key: eee-engine-v1-${{ runner.os }}-93723ea26d89a7ad2562c3e1111f04f388815d7d-fdcaf6336776d24a6408d016b0a52243f108f250-ee3397a365c5f350a60538c88f0643f155944836-32e088e28c8cdd055d4bb8f3f219d33ad37963f3
+    - name: Install dependencies
+      if: steps.engine-cache.outputs.cache-hit != 'true'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y $(cat .github/workflows/apt-deps.txt) libzip-dev zipcmp zipmerge ziptool
+    - name: Create deps folder
+      if: steps.engine-cache.outputs.cache-hit != 'true'
+      run: mkdir -p deps
+    - name: Install latest SDL
+      if: steps.engine-cache.outputs.cache-hit != 'true'
+      run: |
+        export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
+        if [ ! -d "deps/SDL2-2.30.3" ]; then
+          wget https://github.com/libsdl-org/SDL/releases/download/release-2.30.3/SDL2-2.30.3.tar.gz
+          tar -xzf SDL2-2.30.3.tar.gz -C deps
+        fi
+        cd deps/SDL2-2.30.3
+        ./configure --enable-hidapi-libusb
+        make -j 10
+        sudo make install
+        sudo cp -av /usr/local/lib/libSDL* /lib/x86_64-linux-gnu/
+    - name: Install latest tinyxml2
+      if: steps.engine-cache.outputs.cache-hit != 'true'
+      run: |
+        sudo apt-get remove -y libtinyxml2-dev
+        export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
+        if [ ! -d "deps/tinyxml2-10.0.0" ]; then
+          wget https://github.com/leethomason/tinyxml2/archive/refs/tags/10.0.0.tar.gz
+          tar -xzf 10.0.0.tar.gz -C deps
+        fi
+        cd deps/tinyxml2-10.0.0
+        mkdir -p build
+        cd build
+        cmake ..
+        make
+        sudo make install
+    - name: Generate soh.o2r
+      if: steps.engine-cache.outputs.cache-hit != 'true'
+      run: |
+        export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
+        cmake --no-warn-unused-cli -H. -Bbuild-cmake -GNinja -DCMAKE_BUILD_TYPE:STRING=Release
+        cmake --build build-cmake --config Release --target GenerateSohOtr -j3
+    - name: Verify engine archive and report cache status
+      shell: bash
+      run: |
+        test -s soh.o2r
+        sha256sum soh.o2r
+        echo "Engine cache hit: ${{ steps.engine-cache.outputs.cache-hit }}" >> "$GITHUB_STEP_SUMMARY"
+    - name: Upload soh.o2r
+      uses: actions/upload-artifact@v7
+      with:
+        name: soh.o2r
+        path: soh.o2r
+        if-no-files-found: error
+        retention-days: 7
+        overwrite: true
+
+  build-windows:
+    needs: generate-soh-otr
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+    - name: Install dependencies
+      run: |
+        if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y; if ($LASTEXITCODE -ne 0) { throw "Ninja installation failed" } }
+        Remove-Item -Path "C:\ProgramData\Chocolatey\bin\ccache.exe" -Force -ErrorAction SilentlyContinue
+    - name: Git Checkout
+      uses: actions/checkout@v6
+      with:
+        repository: SenianBlast/Shipwright
+        ref: 93723ea26d89a7ad2562c3e1111f04f388815d7d
+        submodules: recursive
+        persist-credentials: false
+    - name: Verify exact source and dependency pins
+      shell: bash
+      run: |
+        set -eu
+        test "$(git rev-parse HEAD)" = 93723ea26d89a7ad2562c3e1111f04f388815d7d
+        test "$(git -C libultraship rev-parse HEAD)" = fdcaf6336776d24a6408d016b0a52243f108f250
+        test "$(git -C ZAPDTR rev-parse HEAD)" = ee3397a365c5f350a60538c88f0643f155944836
+        test "$(git -C OTRExporter rev-parse HEAD)" = 32e088e28c8cdd055d4bb8f3f219d33ad37963f3
+        git submodule status --recursive
+    - name: Download prototype source overlay
+      uses: actions/download-artifact@v7
+      with:
+        name: eee-prototype-source
+        path: eee-overlay
+    - name: Apply prototype source overlay
+      shell: bash
+      run: |
+        set -eu
+        for f in ExpandedEnemyEncounters.cpp ExpandedEnemyEncountersPolicy.h; do
+          p="soh/soh/Enhancements/ExtraModes/$f"
+          test ! -e "$p"
+          test -s "eee-overlay/$p"
+          cp "eee-overlay/$p" "$p"
+        done
+        git status --short
+    - name: Configure Developer Command Prompt
+      uses: ilammy/msvc-dev-cmd@v1
+    - name: Download soh.o2r
+      uses: actions/download-artifact@v7
+      with:
+        name: soh.o2r
+        path: build-windows/soh
+    - name: Prepare vcpkg binary cache
+      shell: pwsh
+      run: New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/eee-vcpkg-cache" | Out-Null
+    - name: Restore vcpkg binary packages
+      id: vcpkg-cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/eee-vcpkg-cache
+        key: eee-vcpkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', '**/automate-vcpkg.cmake') }}
+    - name: Set up compiler cache
+      uses: mozilla-actions/sccache-action@v0.0.9
+    - name: Enable compiler cache backend
+      shell: pwsh
+      run: '"SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV'
+    - name: Build SoH
+      env:
+        VCPKG_ROOT: ${{github.workspace}}/vcpkg
+        VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/eee-vcpkg-cache,readwrite
+      run: |
+        cmake -S . -B build-windows -G Ninja -DCMAKE_MAKE_PROGRAM=ninja -DCMAKE_BUILD_TYPE:STRING=Release -DBUILD_REMOTE_CONTROL=1 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+        if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
+        cmake --build build-windows --config Release --parallel ([Environment]::ProcessorCount)
+        if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }
+        Push-Location build-windows
+        try {
+          cpack
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging failed.' }
+        } finally { Pop-Location }
+        $packages = @(Get-ChildItem _packages -Filter *.zip -File)
+        if ($packages.Count -ne 1) { throw 'Expected exactly one ZIP package.' }
+        if ($packages[0].Name -ne 'soh-windows.zip') {
+          Rename-Item $packages[0].FullName -NewName soh-windows.zip
+        }
+    - name: Report compiler cache statistics
+      if: always()
+      shell: pwsh
+      run: |
+        sccache --show-stats | Tee-Object -FilePath cache-stats.txt
+        "Vcpkg cache hit: ${{ steps.vcpkg-cache.outputs.cache-hit }}" >> $env:GITHUB_STEP_SUMMARY
+        '```' >> $env:GITHUB_STEP_SUMMARY
+        Get-Content cache-stats.txt >> $env:GITHUB_STEP_SUMMARY
+        '```' >> $env:GITHUB_STEP_SUMMARY
+    - name: Unzip package
+      run: Expand-Archive -Path _packages/soh-windows.zip -DestinationPath soh-windows
+    - name: Reject game ROMs and private runtime data before upload
+      shell: pwsh
+      run: |
+        $forbidden = Get-ChildItem soh-windows -Recurse -File | Where-Object { $_.Name -match '^(oot(-mq)?\.(o2r|otr)|shipofharkinian\.json)$' -or $_.Extension -match '^\.(z64|n64|v64|sra|sav)$' }
+        if ($forbidden) { throw 'Unexpected game ROM, archive, or private configuration in package.' }
+        if (-not (Get-ChildItem soh-windows -Recurse -File -Filter soh.exe)) { throw 'No executable in package.' }
+    - name: Upload build
+      uses: actions/upload-artifact@v7
+      with:
+        name: soh-windows-eee-prototype-02
+        path: soh-windows
+        retention-days: 7
+        overwrite: true
+        if-no-files-found: error

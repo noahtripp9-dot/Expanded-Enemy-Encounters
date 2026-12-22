@@ -1,0 +1,132 @@
+#include <cmath>
+#include <libultraship/bridge.h>
+#include "functions.h"
+#include "macros.h"
+#include "variables.h"
+#include "soh/cvar_prefixes.h"
+#include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+#include "soh/ShipInit.hpp"
+#include "soh/SohGui/MenuTypes.h"
+#include "soh/SohGui/SohMenu.h"
+#include "ExpandedEnemyEncountersPolicy.h"
+
+extern "C" PlayState* gPlayState;
+namespace SohGui {
+extern std::shared_ptr<SohMenu> mSohMenu;
+}
+
+namespace {
+constexpr char Setting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.PrototypeCount");
+EEE::VisitBudget budget;
+
+bool GroundAt(PlayState* play, float x, float z, float referenceY, float& result) {
+    CollisionPoly poly{};
+    Vec3f probe{x, referenceY + 90.0f, z};
+    s32 bgId = -1;
+    result = BgCheck_AnyRaycastFloor2(&play->colCtx, &poly, &bgId, &probe);
+    if (!std::isfinite(result) || result <= BGCHECK_Y_MIN || bgId != BGCHECK_SCENE ||
+        std::fabs(result - referenceY) > 42.0f) {
+        return false;
+    }
+    WaterBox* water = nullptr;
+    float surface = 0.0f;
+    return !WaterBox_GetSurface1(play, &play->colCtx, x, z, &surface, &water) || surface < result;
+}
+
+bool FindPosition(PlayState* play, const Vec3f& origin, int attempt, Vec3f& pos) {
+    // Deterministic fan of candidate positions, independent of the game's RNG.
+    constexpr float offsets[][2] = {{320, 0}, {226, 226}, {0, 320}, {-226, 226},
+                                    {-320, 0}, {-226, -226}, {0, -320}, {226, -226}};
+    const auto& offset = offsets[attempt % 8];
+    pos = {origin.x + offset[0], origin.y, origin.z + offset[1]};
+    if (!GroundAt(play, pos.x, pos.z, origin.y, pos.y)) {
+        return false;
+    }
+    // Check the footprint, not just the center: reject cliffs, steep terrain and water.
+    constexpr float samples[][2] = {{50, 0}, {-50, 0}, {0, 50}, {0, -50}};
+    for (const auto& sample : samples) {
+        float floorY;
+        if (!GroundAt(play, pos.x + sample[0], pos.z + sample[1], pos.y, floorY) ||
+            std::fabs(floorY - pos.y) > 18.0f) {
+            return false;
+        }
+    }
+    Vec3f from{origin.x, origin.y + 65.0f, origin.z};
+    Vec3f to{pos.x, pos.y + 65.0f, pos.z};
+    Vec3f hit{};
+    CollisionPoly* hitPoly = nullptr;
+    if (BgCheck_AnyLineTest2(&play->colCtx, &from, &to, &hit, &hitPoly, true, true, true, false)) {
+        return false;
+    }
+    Vec3f upper{pos.x, pos.y + 105.0f, pos.z};
+    if (BgCheck_SphVsFirstPoly(&play->colCtx, &to, 45.0f) ||
+        BgCheck_SphVsFirstPoly(&play->colCtx, &upper, 45.0f)) {
+        return false;
+    }
+    for (Actor* enemy = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; enemy; enemy = enemy->next) {
+        const float dx = enemy->world.pos.x - pos.x;
+        const float dz = enemy->world.pos.z - pos.z;
+        if (dx * dx + dz * dz < 140.0f * 140.0f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void Update() {
+    const int requested = CVarGetInteger(Setting, 0);
+    if (requested <= 0 || !GameInteractor::CanSpawnActor()) {
+        return;
+    }
+    PlayState* play = gPlayState;
+    Player* player = GET_PLAYER(play);
+    // Prototype-only scope: no child, dungeon, cutscene, randomized file or scene transition.
+    if (play->sceneNum != SCENE_HYRULE_FIELD || play->roomCtx.curRoom.num != 0 || play->roomCtx.status != 0 ||
+        !LINK_IS_ADULT || IS_RANDO || gSaveContext.sceneSetupIndex >= 4 ||
+        play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF ||
+        play->csCtx.state != CS_STATE_IDLE || (player->actor.bgCheckFlags & 1) == 0 ||
+        (player->stateFlags1 & (PLAYER_STATE1_DEAD | PLAYER_STATE1_ON_HORSE)) != 0 ||
+        CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
+        CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemySizes"), 0) ||
+        Flags_GetClear(play, 0)) {
+        return;
+    }
+    // The pinned actor total is only an 8-bit field; sum the category lengths instead.
+    int total = 0;
+    for (int i = 0; i < ACTORCAT_MAX; ++i) {
+        total += play->actorCtx.actorLists[i].length;
+    }
+    if (total >= 180 || play->actorCtx.actorLists[ACTORCAT_ENEMY].length >= 16) {
+        return;
+    }
+    budget.Tick(requested, true, [&](int attempt) {
+        Vec3f pos{};
+        if (!FindPosition(play, player->actor.world.pos, attempt, pos)) {
+            return false;
+        }
+        // Variant 2 is standalone and doesn't start the miniboss music. No category changes,
+        // flag writes, replacements, scene edits or direct save data modifications.
+        Actor* extra = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_TEST, pos.x, pos.y, pos.z, 0, 0, 0, 2);
+        return extra != nullptr;
+    });
+}
+
+void RegisterHooks() {
+    COND_HOOK(OnSceneInit, true, [](int16_t) { budget.Reset(); });
+    COND_HOOK(OnPlayDestroy, true, []() { budget.Reset(); });
+    COND_HOOK(OnGameFrameUpdate, true, Update);
+}
+
+void RegisterWidgets() {
+    WidgetPath path = {"Enhancements", "Extra Modes", SECTION_COLUMN_2};
+    SohGui::mSohMenu->AddWidget(path, "Expanded Enemy Encounters (Prototype)", WIDGET_CVAR_SLIDER_INT)
+        .CVar(Setting)
+        .Options(UIWidgets::IntSliderOptions().Min(0).Max(EEE::VisitBudget::MaxExtras).DefaultValue(0)
+                     .Format("%d extra Stalfos")
+                     .Tooltip("Experimental: adult Link in Hyrule Field only. Adds up to two extra Stalfos per visit. "
+                              "Use a separate test save. Set to 0 to stop new spawns; existing extras disappear on "
+                              "leaving the field. Disable enemy randomizer and randomized sizes."));
+}
+static RegisterShipInitFunc init(RegisterHooks);
+static RegisterMenuInitFunc menu(RegisterWidgets);
+}
