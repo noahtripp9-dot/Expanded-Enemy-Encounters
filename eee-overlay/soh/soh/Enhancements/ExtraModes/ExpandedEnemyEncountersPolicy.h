@@ -1,23 +1,26 @@
 #pragma once
 
 namespace EEE {
+enum class Enemy { Stalfos, Wolfos };
+
 // Visit budget counts successes, not surviving actors. Toggling the option or killing an
 // enemy cannot refill it. Failed placement/spawns consume a separate bounded attempt budget.
 class VisitBudget {
   public:
-    static constexpr int MaxExtras = 2;
+    static constexpr int MaxPerType = 4;
     static constexpr int MaxAttempts = 24;
     static constexpr int Delay = 90;
     static constexpr int RetryDelay = 25;
 
     void Reset() { *this = VisitBudget{}; }
-    int Spawned() const { return spawned; }
+    int Spawned() const { return stalfos + wolfos; }
     int Attempts() const { return attempts; }
 
     template <typename TrySpawn>
-    void Tick(int requested, bool eligible, TrySpawn trySpawn) {
-        const int target = requested < 0 ? 0 : requested > MaxExtras ? MaxExtras : requested;
-        if (!eligible || spawned >= target || attempts >= MaxAttempts) {
+    void Tick(int requestedStalfos, int requestedWolfos, bool eligible, TrySpawn trySpawn) {
+        const bool wantsStalfos = stalfos < requestedStalfos && stalfos < MaxPerType;
+        const bool wantsWolfos = wolfos < requestedWolfos && wolfos < MaxPerType;
+        if (!eligible || (!wantsStalfos && !wantsWolfos) || attempts >= MaxAttempts) {
             return;
         }
         if (wait > 0) {
@@ -25,14 +28,16 @@ class VisitBudget {
             return;
         }
         const int attempt = attempts++;
-        if (trySpawn(attempt)) {
-            ++spawned;
+        const bool chooseWolfos = wantsWolfos && (!wantsStalfos || attempt % 2 != 0);
+        if (trySpawn(chooseWolfos ? Enemy::Wolfos : Enemy::Stalfos, attempt)) {
+            ++(chooseWolfos ? wolfos : stalfos);
         }
         wait = RetryDelay;
     }
 
   private:
-    int spawned = 0;
+    int stalfos = 0;
+    int wolfos = 0;
     int attempts = 0;
     int wait = Delay;
 };

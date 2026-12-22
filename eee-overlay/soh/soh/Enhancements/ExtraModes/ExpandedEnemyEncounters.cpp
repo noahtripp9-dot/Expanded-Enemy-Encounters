@@ -16,8 +16,17 @@ extern std::shared_ptr<SohMenu> mSohMenu;
 }
 
 namespace {
-constexpr char Setting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.PrototypeCount");
+constexpr char StalfosSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.PrototypeCount");
+constexpr char WolfosSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.WolfosCount");
 EEE::VisitBudget budget;
+
+void ResetVisit() {
+    if (budget.Attempts() != 0) {
+        osSyncPrintf("[EEE] Visit ended: %d extra enemies spawned in %d attempts\n", budget.Spawned(),
+                     budget.Attempts());
+    }
+    budget.Reset();
+}
 
 bool GroundAt(PlayState* play, float x, float z, float referenceY, float& result) {
     CollisionPoly poly{};
@@ -74,8 +83,9 @@ bool FindPosition(PlayState* play, const Vec3f& origin, int attempt, Vec3f& pos)
 }
 
 void Update() {
-    const int requested = CVarGetInteger(Setting, 0);
-    if (requested <= 0 || !GameInteractor::CanSpawnActor()) {
+    const int stalfos = CVarGetInteger(StalfosSetting, 0);
+    const int wolfos = CVarGetInteger(WolfosSetting, 0);
+    if ((stalfos <= 0 && wolfos <= 0) || !GameInteractor::CanSpawnActor()) {
         return;
     }
     PlayState* play = gPlayState;
@@ -99,33 +109,43 @@ void Update() {
     if (total >= 180 || play->actorCtx.actorLists[ACTORCAT_ENEMY].length >= 16) {
         return;
     }
-    budget.Tick(requested, true, [&](int attempt) {
+    budget.Tick(stalfos, wolfos, true, [&](EEE::Enemy enemy, int attempt) {
         Vec3f pos{};
         if (!FindPosition(play, player->actor.world.pos, attempt, pos)) {
             return false;
         }
-        // Variant 2 is standalone and doesn't start the miniboss music. No category changes,
-        // flag writes, replacements, scene edits or direct save data modifications.
-        Actor* extra = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_TEST, pos.x, pos.y, pos.z, 0, 0, 0, 2);
+        // Stalfos variant 2 skips miniboss music. Normal Wolfos uses the 0xFF no-switch sentinel.
+        const bool isWolfos = enemy == EEE::Enemy::Wolfos;
+        const s16 actorId = isWolfos ? ACTOR_EN_WF : ACTOR_EN_TEST;
+        const s16 params = isWolfos ? -256 : 2;
+        Actor* extra = Actor_Spawn(&play->actorCtx, play, actorId, pos.x, pos.y, pos.z, 0, 0, 0, params);
+        if (extra != nullptr) {
+            osSyncPrintf("[EEE] Spawned %s on attempt %d\n", isWolfos ? "Wolfos" : "Stalfos", attempt + 1);
+        }
         return extra != nullptr;
     });
 }
 
 void RegisterHooks() {
-    COND_HOOK(OnSceneInit, true, [](int16_t) { budget.Reset(); });
-    COND_HOOK(OnPlayDestroy, true, []() { budget.Reset(); });
+    COND_HOOK(OnSceneInit, true, [](int16_t) { ResetVisit(); });
+    COND_HOOK(OnPlayDestroy, true, []() { ResetVisit(); });
     COND_HOOK(OnGameFrameUpdate, true, Update);
 }
 
 void RegisterWidgets() {
     WidgetPath path = {"Enhancements", "Extra Modes", SECTION_COLUMN_2};
-    SohGui::mSohMenu->AddWidget(path, "Expanded Enemy Encounters (Prototype)", WIDGET_CVAR_SLIDER_INT)
-        .CVar(Setting)
-        .Options(UIWidgets::IntSliderOptions().Min(0).Max(EEE::VisitBudget::MaxExtras).DefaultValue(0)
+    SohGui::mSohMenu->AddWidget(path, "EEE Extra Stalfos", WIDGET_CVAR_SLIDER_INT)
+        .CVar(StalfosSetting)
+        .Options(UIWidgets::IntSliderOptions().Min(0).Max(EEE::VisitBudget::MaxPerType).DefaultValue(0)
                      .Format("%d extra Stalfos")
-                     .Tooltip("Experimental: adult Link in Hyrule Field only. Adds up to two extra Stalfos per visit. "
-                              "Use a separate test save. Set to 0 to stop new spawns; existing extras disappear on "
-                              "leaving the field. Disable enemy randomizer and randomized sizes."));
+                     .Tooltip("Adult Hyrule Field only. Disable enemy randomization. Set to 0 to stop new "
+                              "Stalfos spawns; existing extras leave with the scene."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Extra Wolfos", WIDGET_CVAR_SLIDER_INT)
+        .CVar(WolfosSetting)
+        .Options(UIWidgets::IntSliderOptions().Min(0).Max(EEE::VisitBudget::MaxPerType).DefaultValue(0)
+                     .Format("%d extra Wolfos")
+                     .Tooltip("Adult Hyrule Field only. Use both sliders for mixed encounters. Use a separate "
+                              "test save."));
 }
 static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);

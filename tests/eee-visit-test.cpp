@@ -1,27 +1,62 @@
 #include "ExpandedEnemyEncountersPolicy.h"
 #include <cassert>
 #include <iostream>
+
 int main() {
     EEE::VisitBudget budget;
-    int calls = 0;
-    auto success = [&](int attempt) { assert(attempt == budget.Attempts() - 1); ++calls; return true; };
-    auto tick = [&](int count, bool allowed, int frames) { for(int i=0;i<frames;++i) budget.Tick(count,allowed,success); };
-    tick(0,true,1000); assert(calls==0);
-    tick(-10,true,1000); assert(calls==0);
-    tick(2,false,1000); assert(calls==0);
-    tick(2,true,90); assert(calls==0);
-    tick(1,true,1); assert(calls==1 && budget.Spawned()==1);
-    tick(1,true,1000); assert(calls==1);
-    tick(0,true,1000); assert(calls==1);
-    tick(2,true,26); assert(calls==2);
-    tick(100,true,1000); assert(calls==2);
-    budget.Reset(); assert(budget.Attempts()==0 && budget.Spawned()==0);
-    int failures=0;
-    for(int i=0;i<2000;++i) budget.Tick(2,true,[&](int){++failures; return false;});
-    assert(failures==EEE::VisitBudget::MaxAttempts && budget.Spawned()==0);
+    int stalfos = 0;
+    int wolfos = 0;
+    auto success = [&](EEE::Enemy enemy, int attempt) {
+        assert(attempt == budget.Attempts() - 1);
+        ++(enemy == EEE::Enemy::Stalfos ? stalfos : wolfos);
+        return true;
+    };
+    auto tick = [&](int requestedStalfos, int requestedWolfos, bool eligible, int frames) {
+        for (int frame = 0; frame < frames; ++frame) {
+            budget.Tick(requestedStalfos, requestedWolfos, eligible, success);
+        }
+    };
+    tick(0, 0, true, 1000);
+    tick(-1, -1, true, 1000);
+    tick(2, 2, false, 1000);
+    tick(2, 2, true, EEE::VisitBudget::Delay);
+    assert(budget.Attempts() == 0);
+    tick(2, 2, true, 1);
+    assert(stalfos == 1 && wolfos == 0);
+    tick(2, 2, true, EEE::VisitBudget::RetryDelay);
+    assert(budget.Spawned() == 1);
+    tick(2, 2, true, 1);
+    assert(stalfos == 1 && wolfos == 1);
+    tick(2, 2, true, 1000);
+    assert(stalfos == 2 && wolfos == 2);
+    tick(0, 0, true, 1000);
+    tick(2, 2, true, 1000);
+    assert(budget.Spawned() == 4);
+    tick(100, 100, true, 1000);
+    assert(stalfos == 4 && wolfos == 4);
+
     budget.Reset();
-    for(int i=0;i<1000;++i) budget.Tick(2,true,[&](int a){return a%2==1;});
-    assert(budget.Spawned()==2 && budget.Attempts()==4);
-    std::cout << "PASS: default-off, negative values, blocked gameplay, initial delay, "
-                 "clamping, cooldown, toggle, visit reset, bounded retries, successful-spawn accounting\n";
+    assert(budget.Attempts() == 0 && budget.Spawned() == 0);
+    int failedWolfos = 0;
+    for (int frame = 0; frame < 2000; ++frame) {
+        budget.Tick(1, 1, true, [&](EEE::Enemy enemy, int) {
+            if (enemy == EEE::Enemy::Wolfos) {
+                ++failedWolfos;
+                return false;
+            }
+            return true;
+        });
+    }
+    assert(budget.Attempts() == EEE::VisitBudget::MaxAttempts);
+    assert(budget.Spawned() == 1 && failedWolfos == EEE::VisitBudget::MaxAttempts - 1);
+
+    budget.Reset();
+    for (int frame = 0; frame < 1000; ++frame) {
+        budget.Tick(0, 1, true, [](EEE::Enemy enemy, int) {
+            assert(enemy == EEE::Enemy::Wolfos);
+            return true;
+        });
+    }
+    assert(budget.Spawned() == 1 && budget.Attempts() == 1);
+    std::cout << "PASS: disabled, mixed and single species, caps, delay, toggle, visit reset and retries\n";
 }
