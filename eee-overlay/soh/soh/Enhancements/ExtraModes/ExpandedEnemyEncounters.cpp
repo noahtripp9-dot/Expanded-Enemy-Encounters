@@ -21,17 +21,30 @@ extern std::shared_ptr<SohMenu> mSohMenu;
 }
 
 namespace {
-constexpr char StalfosSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.PrototypeCount");
-constexpr char WolfosSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.WolfosCount");
-constexpr char LakeSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.LakeStalfosCount");
-constexpr int LakeMaxStalfos = 2;
-constexpr char FireTempleSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FireTempleEntranceStalfos");
-constexpr int FireTempleEntranceRoom = 0;
-constexpr char ForestChestSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.ForestTempleChestTest");
+constexpr char EnabledSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Enabled");
+constexpr char DensitySetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Density");
+constexpr int FireTempleTorchSlugRoom = 15;
 constexpr int ForestChestRoom = 6;
 constexpr int ForestChestFlag = 0;
-constexpr int FireTempleTorchSlugRoom = 15;
-constexpr char FireTempleGateSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FireTempleGateTest");
+
+enum class EncounterKind { Overworld, DungeonLobby, ClearShutter, ClearChest };
+
+struct Encounter {
+    s16 scene;
+    int room;
+    EncounterKind kind;
+    int stalfosCap;
+    int wolfosCap;
+};
+
+constexpr Encounter Encounters[] = {
+    {SCENE_HYRULE_FIELD, 0, EncounterKind::Overworld, EEE::MaxDensity, EEE::MaxDensity},
+    {SCENE_LAKE_HYLIA, 0, EncounterKind::Overworld, 2, 0},
+    {SCENE_FIRE_TEMPLE, 0, EncounterKind::DungeonLobby, 1, 0},
+    {SCENE_FIRE_TEMPLE, FireTempleTorchSlugRoom, EncounterKind::ClearShutter, 1, 0},
+    {SCENE_FOREST_TEMPLE, ForestChestRoom, EncounterKind::ClearChest, 1, 0},
+};
+
 EEE::VisitBudget budget;
 
 struct TrackedStalfos {
@@ -122,6 +135,15 @@ bool FindPosition(PlayState* play, const Vec3f& origin, int attempt, Vec3f& pos,
     return true;
 }
 
+bool CanAddEnemy(PlayState* play) {
+    // The pinned actor total is only an 8-bit field; sum the category lengths instead.
+    int total = 0;
+    for (int category = 0; category < ACTORCAT_MAX; ++category) {
+        total += play->actorCtx.actorLists[category].length;
+    }
+    return total < 180 && play->actorCtx.actorLists[ACTORCAT_ENEMY].length < 16;
+}
+
 DoorShutter* FindClearShutter(PlayState* play, int shutterIndex) {
     for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_DOOR].head; actor; actor = actor->next) {
         if (actor->id != ACTOR_DOOR_SHUTTER || actor->room != play->roomCtx.curRoom.num ||
@@ -137,13 +159,12 @@ DoorShutter* FindClearShutter(PlayState* play, int shutterIndex) {
     return nullptr;
 }
 
-void UpdateGateTrial(PlayState* play) {
+void UpdateGateTrial(PlayState* play, bool armed) {
     const int room = play->roomCtx.curRoom.num;
     if (room != FireTempleTorchSlugRoom || play->roomCtx.status != 0) {
         return;
     }
 
-    const bool armed = CVarGetInteger(FireTempleGateSetting, 0) != 0;
     const bool clear = Flags_GetClear(play, room);
     const bool tempClear = Flags_GetTempClear(play, room);
     int nativeCount = 0;
@@ -189,11 +210,7 @@ void UpdateGateTrial(PlayState* play) {
         (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0) {
         return;
     }
-    int totalActors = 0;
-    for (int category = 0; category < ACTORCAT_MAX; ++category) {
-        totalActors += play->actorCtx.actorLists[category].length;
-    }
-    if (totalActors >= 180 || play->actorCtx.actorLists[ACTORCAT_ENEMY].length >= 16) {
+    if (!CanAddEnemy(play)) {
         return;
     }
     gateTrial.stalfos.visit.Tick([&](EEE::Enemy, int attempt) {
@@ -214,17 +231,7 @@ void UpdateGateTrial(PlayState* play) {
     });
 }
 
-void UpdateForestChestTrial(PlayState* play) {
-    if (play->roomCtx.status != 0) {
-        return;
-    }
-    if (play->roomCtx.curRoom.num != ForestChestRoom) {
-        if (!Flags_GetClear(play, ForestChestRoom)) {
-            chestTrial = {};
-        }
-        return;
-    }
-    const bool enabled = CVarGetInteger(ForestChestSetting, 0) != 0;
+void UpdateForestChestTrial(PlayState* play, bool enabled) {
     if (!enabled && !chestTrial.spawned) {
         return;
     }
@@ -272,7 +279,7 @@ void UpdateForestChestTrial(PlayState* play) {
     if (!enabled || chestTrial.spawned || clear || tempClear || collected || !expectedEnemies || natives == 0 ||
         play->csCtx.state != CS_STATE_IDLE || (player->actor.bgCheckFlags & 1) == 0 ||
         (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 ||
-        chestTrial.attempts >= EEE::VisitBudget::MaxAttempts) {
+        chestTrial.attempts >= EEE::VisitBudget::MaxAttempts || !CanAddEnemy(play)) {
         return;
     }
     if (chestTrial.cooldown > 0) {
@@ -298,7 +305,7 @@ void UpdateForestChestTrial(PlayState* play) {
     }
 }
 
-bool StandardDungeonTrialAllowed(PlayState* play) {
+bool StandardEncounterAllowed(PlayState* play) {
     return LINK_IS_ADULT && !IS_RANDO && gSaveContext.sceneSetupIndex < 4 &&
            play->transitionTrigger == TRANS_TRIGGER_OFF && play->transitionMode == TRANS_MODE_OFF &&
            !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) &&
@@ -310,68 +317,64 @@ void Update() {
         return;
     }
     PlayState* play = gPlayState;
-    if (play->sceneNum == SCENE_FOREST_TEMPLE) {
-        if (StandardDungeonTrialAllowed(play) && !ResourceMgr_IsSceneMasterQuest(play->sceneNum)) {
-            UpdateForestChestTrial(play);
-        }
+    if (play->roomCtx.status != 0) {
         return;
     }
-    const bool atLake = play->sceneNum == SCENE_LAKE_HYLIA;
-    const bool atFireTemple = play->sceneNum == SCENE_FIRE_TEMPLE;
-    if (!atLake && !atFireTemple && play->sceneNum != SCENE_HYRULE_FIELD) {
-        return;
-    }
-    if (atFireTemple && ResourceMgr_IsSceneMasterQuest(play->sceneNum)) {
-        return;
-    }
-    // The shutter encounter resets with its vanilla group when an unfinished room is left.
-    // The lobby tracks its own defeated Stalfos for the full dungeon visit.
-    if (atFireTemple && gateTrial.shutterIndex >= 0 && play->roomCtx.status == 0 &&
-        play->roomCtx.curRoom.num != FireTempleTorchSlugRoom &&
+
+    const int room = play->roomCtx.curRoom.num;
+    // Unfinished clear-gated encounters reset with their vanilla group on room exit.
+    if (play->sceneNum == SCENE_FIRE_TEMPLE && gateTrial.shutterIndex >= 0 && room != FireTempleTorchSlugRoom &&
         !Flags_GetClear(play, FireTempleTorchSlugRoom)) {
         gateTrial = {};
         SPDLOG_INFO("[EEE gate] Unfinished Fire Temple encounter reset on room exit");
     }
-    if (atFireTemple && play->roomCtx.curRoom.num != FireTempleEntranceRoom) {
-        if (StandardDungeonTrialAllowed(play)) {
-            UpdateGateTrial(play);
+    if (play->sceneNum == SCENE_FOREST_TEMPLE && room != ForestChestRoom &&
+        !Flags_GetClear(play, ForestChestRoom)) {
+        chestTrial = {};
+    }
+
+    const Encounter* encounter = nullptr;
+    for (const auto& candidate : Encounters) {
+        if (candidate.scene == play->sceneNum && candidate.room == room) {
+            encounter = &candidate;
+            break;
         }
+    }
+    if (encounter == nullptr || !StandardEncounterAllowed(play) ||
+        (encounter->kind != EncounterKind::Overworld && ResourceMgr_IsSceneMasterQuest(play->sceneNum))) {
         return;
     }
-    const char* setting = atFireTemple ? FireTempleSetting : (atLake ? LakeSetting : StalfosSetting);
-    const int requested = CVarGetInteger(setting, 0);
-    const int cap = atFireTemple ? 1 : (atLake ? LakeMaxStalfos : EEE::VisitBudget::MaxPerType);
-    const int stalfos = requested > cap ? cap : requested;
-    const int wolfos = (atLake || atFireTemple) ? 0 : CVarGetInteger(WolfosSetting, 0);
-    if (stalfos <= 0 && wolfos <= 0) {
+
+    const bool enabled = CVarGetInteger(EnabledSetting, 0) != 0;
+    const int density = CVarGetInteger(DensitySetting, 1);
+    const int stalfos = EEE::CountAtDensity(enabled, density, encounter->stalfosCap);
+    const int wolfos = EEE::CountAtDensity(enabled, density, encounter->wolfosCap);
+    if (encounter->kind == EncounterKind::ClearShutter) {
+        UpdateGateTrial(play, stalfos > 0);
         return;
     }
+    if (encounter->kind == EncounterKind::ClearChest) {
+        UpdateForestChestTrial(play, stalfos > 0);
+        return;
+    }
+    if (stalfos == 0 && wolfos == 0) {
+        return;
+    }
+
     Player* player = GET_PLAYER(play);
-    // Only room-0 encounters in allowlisted scenes, during normal adult gameplay.
-    if (play->roomCtx.curRoom.num != 0 || play->roomCtx.status != 0 ||
-        !LINK_IS_ADULT || IS_RANDO || gSaveContext.sceneSetupIndex >= 4 ||
-        play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF ||
-        play->csCtx.state != CS_STATE_IDLE || (player->actor.bgCheckFlags & 1) == 0 ||
+    if (play->csCtx.state != CS_STATE_IDLE || (player->actor.bgCheckFlags & 1) == 0 ||
         (player->stateFlags1 & (PLAYER_STATE1_DEAD | PLAYER_STATE1_ON_HORSE)) != 0 ||
-        CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
-        CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemySizes"), 0) ||
-        Flags_GetClear(play, play->roomCtx.curRoom.num)) {
+        Flags_GetClear(play, room) || !CanAddEnemy(play)) {
         return;
     }
+    const bool atLake = play->sceneNum == SCENE_LAKE_HYLIA;
+    const bool atFireTemple = encounter->kind == EncounterKind::DungeonLobby;
     if (atLake || atFireTemple) {
         const Vec3f& origin = player->actor.world.pos;
         float groundY;
         if (!GroundAt(play, origin.x, origin.z, origin.y, groundY)) {
             return;
         }
-    }
-    // The pinned actor total is only an 8-bit field; sum the category lengths instead.
-    int total = 0;
-    for (int i = 0; i < ACTORCAT_MAX; ++i) {
-        total += play->actorCtx.actorLists[i].length;
-    }
-    if (total >= 180 || play->actorCtx.actorLists[ACTORCAT_ENEMY].length >= 16) {
-        return;
     }
     const auto trySpawn = [&](EEE::Enemy enemy, int attempt) {
         const Vec3f& origin = player->actor.world.pos;
@@ -442,40 +445,17 @@ void RegisterHooks() {
 
 void RegisterWidgets() {
     WidgetPath path = {"Enhancements", "Extra Modes", SECTION_COLUMN_2};
-    SohGui::mSohMenu->AddWidget(path, "EEE Extra Stalfos", WIDGET_CVAR_SLIDER_INT)
-        .CVar(StalfosSetting)
-        .Options(UIWidgets::IntSliderOptions().Min(0).Max(EEE::VisitBudget::MaxPerType).DefaultValue(0)
-                     .Format("%d extra Stalfos")
-                     .Tooltip("Adult Hyrule Field only. Disable enemy randomization. Set to 0 to stop new "
-                              "Stalfos spawns; existing extras leave with the scene."));
-    SohGui::mSohMenu->AddWidget(path, "EEE Extra Wolfos", WIDGET_CVAR_SLIDER_INT)
-        .CVar(WolfosSetting)
-        .Options(UIWidgets::IntSliderOptions().Min(0).Max(EEE::VisitBudget::MaxPerType).DefaultValue(0)
-                     .Format("%d extra Wolfos")
-                     .Tooltip("Adult Hyrule Field only. Use both sliders for mixed encounters. Use a separate "
-                              "test save."));
-    SohGui::mSohMenu->AddWidget(path, "EEE Lake Hylia Stalfos", WIDGET_CVAR_SLIDER_INT)
-        .CVar(LakeSetting)
-        .Options(UIWidgets::IntSliderOptions().Min(0).Max(LakeMaxStalfos).DefaultValue(0)
-                     .Format("%d extra Stalfos")
-                     .Tooltip("Adult Lake Hylia only. Stay on dry, open ground while the encounter spawns."));
-    SohGui::mSohMenu->AddWidget(path, "EEE Fire Temple Entrance Stalfos", WIDGET_CVAR_SLIDER_INT)
-        .CVar(FireTempleSetting)
-        .Options(UIWidgets::IntSliderOptions().Min(0).Max(1).DefaultValue(0)
-                     .Format("%d extra Stalfos")
-                     .Tooltip("Standard Fire Temple entrance lobby only. Stand on a broad, flat landing. "
-                              "A surviving extra returns on backtracking. A defeated extra stays dead for the visit."));
-    SohGui::mSohMenu->AddWidget(path, "EEE Fire Temple Door Test", WIDGET_CVAR_SLIDER_INT)
-        .CVar(FireTempleGateSetting)
-        .Options(UIWidgets::IntSliderOptions().Min(0).Max(1).DefaultValue(0)
+    SohGui::mSohMenu->AddWidget(path, "Expanded Enemy Encounters", WIDGET_CVAR_CHECKBOX)
+        .CVar(EnabledSetting)
+        .Options(UIWidgets::CheckboxOptions().DefaultValue(false)
+                     .Tooltip("Adds extra enemies to supported areas. Turning it off stops new spawns; "
+                              "active enemies can still be defeated."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Encounter Density", WIDGET_CVAR_SLIDER_INT)
+        .CVar(DensitySetting)
+        .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxDensity).DefaultValue(1)
                      .Format("%d")
-                     .Tooltip("Use a disposable save. Enable before entering the uncleared Torch Slug and Fire Keese room "
-                              "with a barred clear shutter. Logs the trial and adds one Stalfos."));
-    SohGui::mSohMenu->AddWidget(path, "EEE Forest Temple Chest Test", WIDGET_CVAR_SLIDER_INT)
-        .CVar(ForestChestSetting)
-        .Options(UIWidgets::IntSliderOptions().Min(0).Max(1).DefaultValue(0)
-                     .Format("%d")
-                     .Tooltip("Standard Forest Temple, first Stalfos chest. Enable before entering room 6."));
+                     .Tooltip("Hyrule Field adds up to four of each species. Lake Hylia caps at two Stalfos. "
+                              "Supported dungeon rooms cap at one extra."));
 }
 static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);

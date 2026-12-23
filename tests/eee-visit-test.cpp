@@ -2,6 +2,14 @@
 #include <cassert>
 #include <iostream>
 
+static_assert(EEE::CountAtDensity(false, 4, 4) == 0);
+static_assert(EEE::CountAtDensity(true, 1, 0) == 0);
+static_assert(EEE::CountAtDensity(true, -1, 4) == 1);
+static_assert(EEE::CountAtDensity(true, 3, 4) == 3);
+static_assert(EEE::CountAtDensity(true, 9, 4) == 4);
+static_assert(EEE::CountAtDensity(true, 4, 2) == 2);
+static_assert(EEE::CountAtDensity(true, 4, 1) == 1);
+
 int main() {
     EEE::VisitBudget budget;
     int stalfos = 0;

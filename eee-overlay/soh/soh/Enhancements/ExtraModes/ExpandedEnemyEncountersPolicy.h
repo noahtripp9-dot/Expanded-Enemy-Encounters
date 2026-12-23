@@ -2,12 +2,21 @@
 
 namespace EEE {
 enum class Enemy { Stalfos, Wolfos };
+constexpr int MaxDensity = 4;
+
+constexpr int CountAtDensity(bool enabled, int density, int locationCap) {
+    if (!enabled || locationCap <= 0) {
+        return 0;
+    }
+    const int level = density < 1 ? 1 : (density > MaxDensity ? MaxDensity : density);
+    return level < locationCap ? level : locationCap;
+}
 
 // Visit budget counts successes, not surviving actors. Toggling the option or killing an
 // enemy cannot refill it. Failed placement/spawns consume a separate bounded attempt budget.
 class VisitBudget {
   public:
-    static constexpr int MaxPerType = 4;
+    static constexpr int MaxPerType = MaxDensity;
     static constexpr int MaxAttempts = 24;
     static constexpr int Delay = 90;
     static constexpr int RetryDelay = 25;
