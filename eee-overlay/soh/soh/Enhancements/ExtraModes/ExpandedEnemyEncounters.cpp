@@ -20,23 +20,51 @@ extern "C" PlayState* gPlayState;
 extern "C" int EEE_RandomizerVariantCount();
 extern "C" bool EEE_ResolveRandomizerVariant(s16 actorId, s16 params, s16 scene, s8 room, s16* height);
 
-extern "C" s32 EEE_LocalSmokeMode() {
-    static const s32 mode = [] {
-        const char* value = std::getenv("EEE_LOCAL_SMOKE");
-        if (value != nullptr) { SPDLOG_INFO("[EEE smoke] Launch mode {}", value); }
-        if (value != nullptr && std::strcmp(value, "field") == 0) {
-            return 1;
-        }
-        return value != nullptr && std::strcmp(value, "disabled") == 0 ? 2 : 0;
-    }();
-    return mode;
-}
 extern "C" void DoorShutter_WaitClear(DoorShutter* door, PlayState* play);
 namespace SohGui {
 extern std::shared_ptr<SohMenu> mSohMenu;
 }
 
 namespace {
+struct SmokeCase {
+    const char* name;
+    s16 entrance;
+    s16 scene;
+    int room;
+    int primary;
+    int secondary;
+};
+
+constexpr SmokeCase SmokeCases[] = {
+    {"disabled", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 0, 0},
+    {"field", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 1, 1},
+    {"field-max", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 4, 4},
+    {"lake", ENTR_LAKE_HYLIA_NORTH_EXIT, SCENE_LAKE_HYLIA, 0, 1, 0},
+    {"trail", ENTR_DEATH_MOUNTAIN_TRAIL_BOTTOM_EXIT, SCENE_DEATH_MOUNTAIN_TRAIL, 0, 1, 1},
+    {"valley", ENTR_GERUDO_VALLEY_EAST_EXIT, SCENE_GERUDO_VALLEY, 0, 1, 0},
+    {"river", ENTR_ZORAS_RIVER_WEST_EXIT, SCENE_ZORAS_RIVER, 0, 1, 1},
+    {"meadow", ENTR_SACRED_FOREST_MEADOW_SOUTH_EXIT, SCENE_SACRED_FOREST_MEADOW, 0, 1, 1},
+    {"colossus", ENTR_DESERT_COLOSSUS_EAST_EXIT, SCENE_DESERT_COLOSSUS, 0, 1, 1},
+};
+
+const SmokeCase* ActiveSmokeCase() {
+    static const SmokeCase* const selected = []() -> const SmokeCase* {
+        const char* value = std::getenv("EEE_LOCAL_SMOKE");
+        if (value != nullptr) {
+            for (const auto& test : SmokeCases) {
+                if (std::strcmp(value, test.name) == 0) {
+                    SPDLOG_INFO("[EEE smoke] Launch mode {}", value);
+                    return &test;
+                }
+            }
+        }
+        return nullptr;
+    }();
+    return selected;
+}
+
+Actor* smokeActors[2 * EEE::MaxDensity]{};
+
 constexpr char EnabledSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Enabled");
 constexpr char IronKnuckleSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldIronKnuckle");
 // On the open slope east of the Lon Lon Ranch exit, away from the gate and road.
@@ -129,6 +157,9 @@ void ResetVisit() {
                      budget.Attempts());
     }
     budget.Reset();
+    for (auto& actor : smokeActors) {
+        actor = nullptr;
+    }
     for (auto& extra : trailExtras) {
         extra = nullptr;
     }
@@ -588,6 +619,14 @@ void Update() {
             }
         }
         Actor* extra = Actor_Spawn(&play->actorCtx, play, variant.actor, pos.x, pos.y, pos.z, 0, 0, 0, variant.params);
+        if (extra != nullptr && ActiveSmokeCase() != nullptr) {
+            for (auto& actor : smokeActors) {
+                if (actor == nullptr) {
+                    actor = extra;
+                    break;
+                }
+            }
+        }
         if (atFireTemple) {
             lobbyStalfos.actor = extra;
         }
@@ -631,22 +670,22 @@ void Update() {
 }
 
 void UpdateLocalSmoke() {
-    const int mode = EEE_LocalSmokeMode();
-    if (mode == 0 || !GameInteractor::CanSpawnActor()) {
+    const SmokeCase& test = *ActiveSmokeCase();
+    if (!GameInteractor::CanSpawnActor()) {
         return;
     }
     PlayState* play = gPlayState;
     static bool finished = false;
-    static bool requestedField = false;
+    static bool requestedEntrance = false;
     static int stableFrames = 0;
     if (finished || play == nullptr || play->roomCtx.status != 0 || play->csCtx.state != CS_STATE_IDLE ||
         play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF) {
         return;
     }
-    if (play->sceneNum != SCENE_HYRULE_FIELD) {
-        if (!requestedField) {
-            requestedField = true;
-            play->nextEntranceIndex = ENTR_HYRULE_FIELD_WOODED_EXIT;
+    if (play->sceneNum != test.scene || play->roomCtx.curRoom.num != test.room) {
+        if (!requestedEntrance) {
+            requestedEntrance = true;
+            play->nextEntranceIndex = test.entrance;
             play->transitionType = TRANS_TYPE_FADE_BLACK;
             play->transitionTrigger = TRANS_TRIGGER_START;
         }
@@ -659,27 +698,31 @@ void UpdateLocalSmoke() {
         SPDLOG_ERROR("[EEE smoke] FAIL catalog size {}", catalogSize);
         return;
     }
-    if (mode == 2 && stableFrames >= 240) {
+    const int primary = budget.Spawned(EEE::SpawnSlot::Primary);
+    const int secondary = budget.Spawned(EEE::SpawnSlot::Secondary);
+    if (test.primary == 0 && stableFrames >= 240) {
         finished = true;
         if (budget.Spawned() == 0 && !ironKnuckleSpawned) {
             SPDLOG_INFO("[EEE smoke] PASS disabled field: no extras");
         } else {
             SPDLOG_ERROR("[EEE smoke] FAIL disabled field spawned extras");
         }
-    } else if (mode == 1 && budget.Spawned(EEE::SpawnSlot::Primary) == 1 &&
-               budget.Spawned(EEE::SpawnSlot::Secondary) == 1) {
-        bool stalfosReady = false;
-        bool wolfosReady = false;
-        for (const Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; actor; actor = actor->next) {
-            if (actor->init == nullptr && actor->update != nullptr) {
-                stalfosReady = stalfosReady || actor->id == ACTOR_EN_TEST;
-                wolfosReady = wolfosReady || actor->id == ACTOR_EN_WF;
+    } else if (test.primary > 0 && primary == test.primary && secondary == test.secondary) {
+        int ready = 0;
+        for (const auto* actor : smokeActors) {
+            if (actor != nullptr && actor->init == nullptr && actor->update != nullptr) {
+                ++ready;
             }
         }
-        if (stalfosReady && wolfosReady) {
+        if (ready == primary + secondary) {
             finished = true;
-            SPDLOG_INFO("[EEE smoke] PASS field: catalog=59, Stalfos and Wolfos initialized");
+            SPDLOG_INFO("[EEE smoke] PASS {}: catalog=59, initialized extras {}/{}", test.name, primary, secondary);
         }
+    }
+    if (!finished && stableFrames >= 720) {
+        finished = true;
+        SPDLOG_ERROR("[EEE smoke] FAIL {}: only spawned primary {}/{} and secondary {}/{} in {} attempts",
+                     test.name, primary, test.primary, secondary, test.secondary, budget.Attempts());
     }
 }
 
@@ -702,6 +745,11 @@ void RegisterHooks() {
         }
     });
     COND_HOOK(OnActorDestroy, true, [](void* destroyed) {
+        for (auto& actor : smokeActors) {
+            if (actor == destroyed) {
+                actor = nullptr;
+            }
+        }
         for (auto& extra : trailExtras) {
             if (extra == destroyed) {
                 extra = nullptr;
@@ -728,7 +776,7 @@ void RegisterHooks() {
     COND_HOOK(OnSceneInit, true, [](int16_t) { ResetVisit(); });
     COND_HOOK(OnPlayDestroy, true, []() { ResetVisit(); });
     COND_HOOK(OnGameFrameUpdate, true, Update);
-    COND_HOOK(OnGameFrameUpdate, EEE_LocalSmokeMode() != 0, UpdateLocalSmoke);
+    COND_HOOK(OnGameFrameUpdate, ActiveSmokeCase() != nullptr, UpdateLocalSmoke);
 }
 
 void RegisterWidgets() {
@@ -753,6 +801,10 @@ void RegisterWidgets() {
 }
 static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);
+}
+
+extern "C" s32 EEE_LocalSmokeMode() {
+    return ActiveSmokeCase() != nullptr;
 }
 
 extern "C" s32 EEE_TrailShouldPursue(Actor* actor, PlayState* play) {

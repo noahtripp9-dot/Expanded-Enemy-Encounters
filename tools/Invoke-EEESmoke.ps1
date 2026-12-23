@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$TestInstall,
-    [ValidateSet('disabled','field')][string[]]$Cases = @('disabled','field'),
+    [ValidateSet('disabled','field','field-max','lake','trail','valley','river','meadow','colossus')]
+    [string[]]$Cases = @('disabled','field','field-max','lake','trail','valley','river','meadow','colossus'),
     [ValidateRange(30,300)][int]$TimeoutSeconds = 90
 )
 
@@ -31,8 +32,8 @@ try {
         $enhancements.RandomizedEnemies = 0
         $enhancements.RandomizedEnemySizes = 0
         $encounters = $enhancements.ExpandedEnemyEncounters
-        $encounters.Enabled = [int]($case -eq 'field')
-        $encounters.Density = 1
+        $encounters.Enabled = [int]($case -ne 'disabled')
+        $encounters.Density = if ($case -eq 'field-max') { 4 } else { 1 }
         $encounters.FieldIronKnuckle = 0
         if ($settings.CVars.Contains('gDeveloperTools')) { $settings.CVars.gDeveloperTools.DebugEnabled = 0 }
         $settings | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $config -Encoding utf8NoBOM
