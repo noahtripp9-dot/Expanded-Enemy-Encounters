@@ -91,5 +91,14 @@ int main() {
     runRoom();
     assert(dungeonSpawns == 3);
 
+    budget.Reset();
+    for (int frame = 0; frame < 5000; ++frame) {
+        budget.Tick(4, 4, true, [](EEE::Enemy, int attempt) {
+            return attempt >= EEE::VisitBudget::MaxAttempts;
+        }, EEE::RetryPolicy::UntilTarget);
+    }
+    assert(budget.Spawned(EEE::Enemy::Stalfos) == 4);
+    assert(budget.Spawned(EEE::Enemy::Wolfos) == 4);
+    assert(budget.Attempts() == EEE::VisitBudget::MaxAttempts + 8);
     std::cout << "PASS: disabled, mixed and single species, caps, delay, toggle, visit reset and retries\n";
 }

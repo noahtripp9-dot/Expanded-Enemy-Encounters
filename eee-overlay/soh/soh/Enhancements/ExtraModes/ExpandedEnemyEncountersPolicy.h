@@ -2,6 +2,7 @@
 
 namespace EEE {
 enum class Enemy { Stalfos, Wolfos };
+enum class RetryPolicy { Bounded, UntilTarget };
 constexpr int MaxDensity = 4;
 
 constexpr int CountAtDensity(bool enabled, int density, int locationCap) {
@@ -23,13 +24,16 @@ class VisitBudget {
 
     void Reset() { *this = VisitBudget{}; }
     int Spawned() const { return stalfos + wolfos; }
+    int Spawned(Enemy enemy) const { return enemy == Enemy::Stalfos ? stalfos : wolfos; }
     int Attempts() const { return attempts; }
 
     template <typename TrySpawn>
-    void Tick(int requestedStalfos, int requestedWolfos, bool eligible, TrySpawn trySpawn) {
+    void Tick(int requestedStalfos, int requestedWolfos, bool eligible, TrySpawn trySpawn,
+              RetryPolicy retry = RetryPolicy::Bounded) {
         const bool wantsStalfos = stalfos < requestedStalfos && stalfos < MaxPerType;
         const bool wantsWolfos = wolfos < requestedWolfos && wolfos < MaxPerType;
-        if (!eligible || (!wantsStalfos && !wantsWolfos) || attempts >= MaxAttempts) {
+        if (!eligible || (!wantsStalfos && !wantsWolfos) ||
+            (retry == RetryPolicy::Bounded && attempts >= MaxAttempts)) {
             return;
         }
         if (wait > 0) {

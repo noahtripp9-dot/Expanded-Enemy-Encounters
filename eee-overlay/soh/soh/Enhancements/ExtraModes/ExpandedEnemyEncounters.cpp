@@ -82,6 +82,9 @@ void ResetVisit() {
 }
 
 bool GroundAt(PlayState* play, float x, float z, float referenceY, float& result) {
+    if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(referenceY)) {
+        return false;
+    }
     CollisionPoly poly{};
     Vec3f probe{x, referenceY + 90.0f, z};
     s32 bgId = -1;
@@ -133,6 +136,21 @@ bool FindPosition(PlayState* play, const Vec3f& origin, int attempt, Vec3f& pos,
         }
     }
     return true;
+}
+
+bool FindFieldPosition(PlayState* play, const Vec3f& origin, EEE::Enemy enemy, int attempt, Vec3f& pos) {
+    // Keep Wolfos within their 240-unit emergence distance. Try every direction for each species.
+    const bool wolfos = enemy == EEE::Enemy::Wolfos;
+    const float outer = wolfos ? 0.66f : 1.0f;
+    const float inner = wolfos ? 0.54f : 0.78f;
+    for (float scale : {outer, inner}) {
+        for (int offset = 0; offset < 8; ++offset) {
+            if (FindPosition(play, origin, attempt % 8 + offset, pos, scale)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 bool CanAddEnemy(PlayState* play) {
@@ -362,24 +380,28 @@ void Update() {
     }
 
     Player* player = GET_PLAYER(play);
-    if (play->csCtx.state != CS_STATE_IDLE || (player->actor.bgCheckFlags & 1) == 0 ||
-        (player->stateFlags1 & (PLAYER_STATE1_DEAD | PLAYER_STATE1_ON_HORSE)) != 0 ||
-        Flags_GetClear(play, room) || !CanAddEnemy(play)) {
+    if (player == nullptr || play->csCtx.state != CS_STATE_IDLE ||
+        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, room) || !CanAddEnemy(play)) {
         return;
     }
-    const bool atLake = play->sceneNum == SCENE_LAKE_HYLIA;
+    const bool atField = play->sceneNum == SCENE_HYRULE_FIELD;
     const bool atFireTemple = encounter->kind == EncounterKind::DungeonLobby;
-    if (atLake || atFireTemple) {
-        const Vec3f& origin = player->actor.world.pos;
-        float groundY;
-        if (!GroundAt(play, origin.x, origin.z, origin.y, groundY)) {
-            return;
-        }
+    const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
+    const Actor* anchor = mounted ? player->rideActor : &player->actor;
+    if ((mounted && !atField) || anchor == nullptr || (anchor->bgCheckFlags & 1) == 0) {
+        return;
     }
+    float groundY;
+    const Vec3f& origin = anchor->world.pos;
+    if (!GroundAt(play, origin.x, origin.z, origin.y, groundY)) {
+        return;
+    }
+
     const auto trySpawn = [&](EEE::Enemy enemy, int attempt) {
-        const Vec3f& origin = player->actor.world.pos;
         Vec3f pos{};
-        if (!FindPosition(play, origin, attempt, pos)) {
+        const bool placed = atField ? FindFieldPosition(play, origin, enemy, attempt, pos)
+                                    : FindPosition(play, origin, attempt, pos);
+        if (!placed) {
             return false;
         }
         // In the lobby, require a continuous floor within one step of the player's elevation.
@@ -405,7 +427,12 @@ void Update() {
         if (extra != nullptr) {
             osSyncPrintf("[EEE] Spawned %s on attempt %d\n", isWolfos ? "Wolfos" : "Stalfos", attempt + 1);
         }
-        if (atLake && extra == nullptr) {
+        if (atField && extra != nullptr) {
+            const int target = isWolfos ? wolfos : stalfos;
+            SPDLOG_INFO("[EEE field] {} {}/{} spawned; mounted={}", isWolfos ? "Wolfos" : "Stalfos",
+                        budget.Spawned(enemy) + 1, target, mounted);
+        }
+        if (play->sceneNum == SCENE_LAKE_HYLIA && extra == nullptr) {
             osSyncPrintf("[EEE] Lake Hylia actor spawn rejected on attempt %d\n", attempt + 1);
         }
         return extra != nullptr;
@@ -413,7 +440,8 @@ void Update() {
     if (atFireTemple) {
         lobbyStalfos.visit.Tick(trySpawn);
     } else {
-        budget.Tick(stalfos, wolfos, true, trySpawn);
+        budget.Tick(stalfos, wolfos, true, trySpawn,
+                    atField ? EEE::RetryPolicy::UntilTarget : EEE::RetryPolicy::Bounded);
     }
 }
 
