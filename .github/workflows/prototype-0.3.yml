@@ -119,6 +119,9 @@ jobs:
     needs: generate-soh-otr
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      SCCACHE_ERROR_LOG: ${{ runner.temp }}/eee-sccache.log
+      SCCACHE_LOG: sccache::server=debug
     steps:
     - name: Install dependencies
       run: |
@@ -174,6 +177,8 @@ jobs:
         key: eee-vcpkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', '**/automate-vcpkg.cmake') }}
     - name: Set up compiler cache
       uses: mozilla-actions/sccache-action@v0.0.9
+      with:
+        version: v0.22.0
     - name: Enable compiler cache backend
       shell: pwsh
       run: '"SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV'
@@ -212,12 +217,47 @@ jobs:
         '```' >> $env:GITHUB_STEP_SUMMARY
         Get-Content cache-stats.txt >> $env:GITHUB_STEP_SUMMARY
         '```' >> $env:GITHUB_STEP_SUMMARY
+    - name: Classify compiler cache write errors
+      if: always()
+      shell: pwsh
+      run: |
+        # Publish only allowlisted classifications. The raw backend log can contain signed URLs.
+        $counts = [ordered]@{
+          'Throttled (429 or rate limit)' = 0
+          'Conflict (409 or already exists)' = 0
+          'Authentication or permission (401 or 403)' = 0
+          'Storage quota or capacity' = 0
+          'Timeout or connectivity' = 0
+          'Backend service error (5xx)' = 0
+          'Unclassified' = 0
+        }
+        $diagnostic = [ordered]@{ log_present = (Test-Path -LiteralPath $env:SCCACHE_ERROR_LOG); write_errors = $counts }
+        if ($diagnostic.log_present) {
+          foreach ($entry in (Select-String -LiteralPath $env:SCCACHE_ERROR_LOG -Pattern 'Error executing cache write:')) {
+            $message = $entry.Line
+            $category = switch -Regex ($message) {
+              '\b429\b|RateLimited|Too Many Requests|rate.limit|throttl' { 'Throttled (429 or rate limit)'; break }
+              '\b409\b|AlreadyExists|already exists|Conflict|ConditionNotMatch' { 'Conflict (409 or already exists)'; break }
+              'quota|insufficient storage|no space|capacity' { 'Storage quota or capacity'; break }
+              '\b(401|403)\b|PermissionDenied|unauthorized|forbidden' { 'Authentication or permission (401 or 403)'; break }
+              'timed? ?out|timeout|connection reset|connection refused|dns' { 'Timeout or connectivity'; break }
+              '(?:status(?: code)?[ =:]*)5\d\d|ServiceUnavailable' { 'Backend service error (5xx)'; break }
+              default { 'Unclassified' }
+            }
+            $counts[$category]++
+          }
+        }
+        $report = $diagnostic | ConvertTo-Json -Depth 4
+        $report | Set-Content -Encoding utf8 cache-write-diagnostics.json
+        Write-Output $report
     - name: Upload compiler cache counters
       if: always()
       uses: actions/upload-artifact@v7
       with:
         name: eee-prototype-03-cache-stats
-        path: cache-stats.json
+        path: |
+          cache-stats.json
+          cache-write-diagnostics.json
         if-no-files-found: ignore
         retention-days: 7
     - name: Unzip package
