@@ -1,20 +1,14 @@
 diff --git a/soh/src/overlays/gamestates/ovl_opening/z_opening.c b/soh/src/overlays/gamestates/ovl_opening/z_opening.c
+index a708767..0f5f5b2 100644
 --- a/soh/src/overlays/gamestates/ovl_opening/z_opening.c
 +++ b/soh/src/overlays/gamestates/ovl_opening/z_opening.c
-@@ -5,5 +5,7 @@
-  */
+@@ -7,8 +7,14 @@
+ #include "global.h"
  
--#include "global.h"
-+#include "global.h"
-+
+ void Sram_InitDebugSave(void);
 +extern s32 EEE_LocalSmokeMode(void);
  
- void Sram_InitDebugSave(void);
-@@ -9,5 +11,10 @@
- void Sram_InitDebugSave(void);
- 
--void Opening_SetupTitleScreen(OpeningContext* this) {
-+void Opening_SetupTitleScreen(OpeningContext* this) {
+ void Opening_SetupTitleScreen(OpeningContext* this) {
 +    if (EEE_LocalSmokeMode() != 0) {
 +        this->state.running = false;
 +        SET_NEXT_GAMESTATE(&this->state, FileChoose_Init, FileChooseContext);
@@ -22,6 +16,7 @@ diff --git a/soh/src/overlays/gamestates/ovl_opening/z_opening.c b/soh/src/overl
 +    }
      gSaveContext.gameMode = GAMEMODE_TITLE_SCREEN;
      this->state.running = false;
+     gSaveContext.linkAge = 0;
 diff --git a/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c b/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
 --- a/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
 +++ b/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
