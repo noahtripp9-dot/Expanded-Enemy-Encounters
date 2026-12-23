@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$BuildZip,
     [Parameter(Mandatory)][string]$PreviousInstall,
-    [Parameter(Mandatory)][string]$Destination
+    [Parameter(Mandatory)][string]$Destination,
+    [switch]$SkipSave
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,7 +26,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $install 'soh.o2r') -PathType Leaf))
     throw "The new package lacks soh.o2r. Inspect $stage"
 }
 
-foreach ($name in 'shipofharkinian.json', 'imgui.ini', 'oot.o2r', 'oot-mq.o2r', 'Save') {
+$carryForward = @('shipofharkinian.json', 'imgui.ini', 'oot.o2r', 'oot-mq.o2r')
+if (-not $SkipSave) { $carryForward += 'Save' }
+foreach ($name in $carryForward) {
     $item = Join-Path $previous $name
     if (Test-Path -LiteralPath $item) {
         if (Test-Path -LiteralPath (Join-Path $install $name)) {

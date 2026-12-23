@@ -5,6 +5,7 @@
 #include "variables.h"
 #include "soh/cvar_prefixes.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+#include "soh/ResourceManagerHelpers.h"
 #include "soh/ShipInit.hpp"
 #include "soh/SohGui/MenuTypes.h"
 #include "soh/SohGui/SohMenu.h"
@@ -20,6 +21,8 @@ constexpr char StalfosSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Prot
 constexpr char WolfosSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.WolfosCount");
 constexpr char LakeSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.LakeStalfosCount");
 constexpr int LakeMaxStalfos = 2;
+constexpr char FireTempleSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FireTempleEntranceStalfos");
+constexpr int FireTempleEntranceRoom = 0;
 EEE::VisitBudget budget;
 
 void ResetVisit() {
@@ -90,17 +93,24 @@ void Update() {
     }
     PlayState* play = gPlayState;
     const bool atLake = play->sceneNum == SCENE_LAKE_HYLIA;
-    if (!atLake && play->sceneNum != SCENE_HYRULE_FIELD) {
+    const bool atFireTemple = play->sceneNum == SCENE_FIRE_TEMPLE;
+    if (!atLake && !atFireTemple && play->sceneNum != SCENE_HYRULE_FIELD) {
         return;
     }
-    const int requested = CVarGetInteger(atLake ? LakeSetting : StalfosSetting, 0);
-    const int stalfos = atLake && requested > LakeMaxStalfos ? LakeMaxStalfos : requested;
-    const int wolfos = atLake ? 0 : CVarGetInteger(WolfosSetting, 0);
+    if (atFireTemple && (play->roomCtx.curRoom.num != FireTempleEntranceRoom ||
+                         ResourceMgr_IsSceneMasterQuest(play->sceneNum))) {
+        return;
+    }
+    const char* setting = atFireTemple ? FireTempleSetting : (atLake ? LakeSetting : StalfosSetting);
+    const int requested = CVarGetInteger(setting, 0);
+    const int cap = atFireTemple ? 1 : (atLake ? LakeMaxStalfos : EEE::VisitBudget::MaxPerType);
+    const int stalfos = requested > cap ? cap : requested;
+    const int wolfos = (atLake || atFireTemple) ? 0 : CVarGetInteger(WolfosSetting, 0);
     if (stalfos <= 0 && wolfos <= 0) {
         return;
     }
     Player* player = GET_PLAYER(play);
-    // Prototype-only scope: no child, dungeon, cutscene, randomized file or scene transition.
+    // Only room-0 encounters in allowlisted scenes, during normal adult gameplay.
     if (play->roomCtx.curRoom.num != 0 || play->roomCtx.status != 0 ||
         !LINK_IS_ADULT || IS_RANDO || gSaveContext.sceneSetupIndex >= 4 ||
         play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF ||
@@ -108,10 +118,10 @@ void Update() {
         (player->stateFlags1 & (PLAYER_STATE1_DEAD | PLAYER_STATE1_ON_HORSE)) != 0 ||
         CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
         CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemySizes"), 0) ||
-        Flags_GetClear(play, 0)) {
+        Flags_GetClear(play, play->roomCtx.curRoom.num)) {
         return;
     }
-    if (atLake) {
+    if (atLake || atFireTemple) {
         const Vec3f& origin = player->actor.world.pos;
         float groundY;
         if (!GroundAt(play, origin.x, origin.z, origin.y, groundY)) {
@@ -127,9 +137,22 @@ void Update() {
         return;
     }
     budget.Tick(stalfos, wolfos, true, [&](EEE::Enemy enemy, int attempt) {
+        const Vec3f& origin = player->actor.world.pos;
         Vec3f pos{};
-        if (!FindPosition(play, player->actor.world.pos, attempt, pos)) {
+        if (!FindPosition(play, origin, attempt, pos)) {
             return false;
+        }
+        // In the lobby, require a continuous floor within one step of the player's elevation.
+        if (atFireTemple) {
+            for (int sample = 1; sample <= 4; ++sample) {
+                const float fraction = sample / 4.0f;
+                const float x = origin.x + fraction * (pos.x - origin.x);
+                const float z = origin.z + fraction * (pos.z - origin.z);
+                float floorY;
+                if (!GroundAt(play, x, z, origin.y, floorY) || std::fabs(floorY - origin.y) > 18.0f) {
+                    return false;
+                }
+            }
         }
         // Stalfos variant 2 skips miniboss music. Normal Wolfos uses the 0xFF no-switch sentinel.
         const bool isWolfos = enemy == EEE::Enemy::Wolfos;
@@ -171,6 +194,12 @@ void RegisterWidgets() {
         .Options(UIWidgets::IntSliderOptions().Min(0).Max(LakeMaxStalfos).DefaultValue(0)
                      .Format("%d extra Stalfos")
                      .Tooltip("Adult Lake Hylia only. Stay on dry, open ground while the encounter spawns."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Fire Temple Entrance Stalfos", WIDGET_CVAR_SLIDER_INT)
+        .CVar(FireTempleSetting)
+        .Options(UIWidgets::IntSliderOptions().Min(0).Max(1).DefaultValue(0)
+                     .Format("%d extra Stalfos")
+                     .Tooltip("Standard Fire Temple entrance lobby only. Stand on a broad, flat landing. "
+                              "At most one extra per dungeon visit."));
 }
 static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);
