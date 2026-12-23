@@ -1,4 +1,4 @@
-name: EEE Development - Fire Temple Gate Diagnostics
+name: EEE Development - Forest Temple Chest Diagnostics
 on:
   workflow_dispatch:
   push:
@@ -256,7 +256,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: eee-fire-temple-gate-cache-stats
+        name: eee-forest-temple-chest-cache-stats
         path: |
           cache-stats.json
           cache-write-diagnostics.json
@@ -273,7 +273,7 @@ jobs:
     - name: Upload build
       uses: actions/upload-artifact@v7
       with:
-        name: soh-windows-eee-fire-temple-gate
+        name: soh-windows-eee-forest-temple-chest
         path: soh-windows
         retention-days: 7
         overwrite: true

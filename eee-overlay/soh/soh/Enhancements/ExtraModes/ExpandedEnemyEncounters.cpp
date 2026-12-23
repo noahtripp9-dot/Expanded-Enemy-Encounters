@@ -11,6 +11,7 @@
 #include "soh/SohGui/MenuTypes.h"
 #include "soh/SohGui/SohMenu.h"
 #include "src/overlays/actors/ovl_Door_Shutter/z_door_shutter.h"
+#include "src/overlays/actors/ovl_En_Box/z_en_box.h"
 #include "ExpandedEnemyEncountersPolicy.h"
 
 extern "C" PlayState* gPlayState;
@@ -26,6 +27,9 @@ constexpr char LakeSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.LakeSta
 constexpr int LakeMaxStalfos = 2;
 constexpr char FireTempleSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FireTempleEntranceStalfos");
 constexpr int FireTempleEntranceRoom = 0;
+constexpr char ForestChestSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.ForestTempleChestTest");
+constexpr int ForestChestRoom = 6;
+constexpr int ForestChestFlag = 0;
 constexpr int FireTempleTorchSlugRoom = 15;
 constexpr char FireTempleGateSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FireTempleGateTest");
 EEE::VisitBudget budget;
@@ -42,6 +46,15 @@ struct GateTrial {
     int previousState = -1;
 };
 GateTrial gateTrial;
+
+struct ChestTrial {
+    Actor* extra = nullptr;
+    int attempts = 0;
+    int cooldown = 0;
+    int previousState = -1;
+    bool spawned = false;
+};
+ChestTrial chestTrial;
 TrackedStalfos* const dungeonStalfos[] = {&lobbyStalfos, &gateTrial.stalfos};
 
 void ResetVisit() {
@@ -52,6 +65,7 @@ void ResetVisit() {
     budget.Reset();
     lobbyStalfos = {};
     gateTrial = {};
+    chestTrial = {};
 }
 
 bool GroundAt(PlayState* play, float x, float z, float referenceY, float& result) {
@@ -200,11 +214,108 @@ void UpdateGateTrial(PlayState* play) {
     });
 }
 
+void UpdateForestChestTrial(PlayState* play) {
+    if (play->roomCtx.status != 0) {
+        return;
+    }
+    if (play->roomCtx.curRoom.num != ForestChestRoom) {
+        if (!Flags_GetClear(play, ForestChestRoom)) {
+            chestTrial = {};
+        }
+        return;
+    }
+    const bool enabled = CVarGetInteger(ForestChestSetting, 0) != 0;
+    if (!enabled && !chestTrial.spawned) {
+        return;
+    }
+
+    const EnBox* chest = nullptr;
+    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_CHEST].head; actor; actor = actor->next) {
+        if (actor->id == ACTOR_EN_BOX && actor->room == ForestChestRoom && actor->init == nullptr &&
+            (static_cast<u16>(actor->params) >> 12) == ENBOX_TYPE_ROOM_CLEAR_SMALL &&
+            (actor->params & 0x1F) == ForestChestFlag) {
+            chest = reinterpret_cast<EnBox*>(actor);
+            break;
+        }
+    }
+    if (chest == nullptr) {
+        return;
+    }
+
+    int natives = 0;
+    bool expectedEnemies = true;
+    bool extraAlive = false;
+    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; actor; actor = actor->next) {
+        if (actor->room != ForestChestRoom || actor->update == nullptr) {
+            continue;
+        }
+        if (actor == chestTrial.extra) {
+            extraAlive = true;
+        } else {
+            ++natives;
+            expectedEnemies = expectedEnemies && actor->id == ACTOR_EN_TEST;
+        }
+    }
+
+    const bool tempClear = Flags_GetTempClear(play, ForestChestRoom);
+    const bool clear = Flags_GetClear(play, ForestChestRoom);
+    const bool visible = chest->alpha > 0;
+    const bool collected = Flags_GetTreasure(play, ForestChestFlag);
+    const int state = natives * 32 + extraAlive * 16 + tempClear * 8 + clear * 4 + visible * 2 + collected;
+    if (state != chestTrial.previousState) {
+        chestTrial.previousState = state;
+        SPDLOG_INFO("[EEE chest] room={} native={} extra={} temp_clear={} permanent_clear={} visible={} collected={}",
+                    ForestChestRoom, natives, extraAlive, tempClear, clear, visible, collected);
+    }
+
+    Player* player = GET_PLAYER(play);
+    if (!enabled || chestTrial.spawned || clear || tempClear || collected || !expectedEnemies || natives == 0 ||
+        play->csCtx.state != CS_STATE_IDLE || (player->actor.bgCheckFlags & 1) == 0 ||
+        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 ||
+        chestTrial.attempts >= EEE::VisitBudget::MaxAttempts) {
+        return;
+    }
+    if (chestTrial.cooldown > 0) {
+        --chestTrial.cooldown;
+        return;
+    }
+    const int attempt = chestTrial.attempts++;
+    Vec3f pos{};
+    // Search a different distance on each pass through the eight directions.
+    constexpr float scales[] = {0.66f, 1.0f, 0.5f};
+    if (FindPosition(play, player->actor.world.pos, attempt, pos, scales[attempt / 8])) {
+        // Match the native pair's Stalfos variant, including its miniboss music handling.
+        chestTrial.extra = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_TEST, pos.x, pos.y, pos.z, 0, 0, 0, -1);
+        chestTrial.spawned = chestTrial.extra != nullptr;
+        if (chestTrial.spawned) {
+            SPDLOG_INFO("[EEE chest] Extra Stalfos spawned while {} native Stalfos remained", natives);
+            return;
+        }
+    }
+    chestTrial.cooldown = 8;
+    if (chestTrial.attempts == EEE::VisitBudget::MaxAttempts) {
+        SPDLOG_WARN("[EEE chest] No valid spawn after {} attempts", chestTrial.attempts);
+    }
+}
+
+bool StandardDungeonTrialAllowed(PlayState* play) {
+    return LINK_IS_ADULT && !IS_RANDO && gSaveContext.sceneSetupIndex < 4 &&
+           play->transitionTrigger == TRANS_TRIGGER_OFF && play->transitionMode == TRANS_MODE_OFF &&
+           !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) &&
+           !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemySizes"), 0);
+}
+
 void Update() {
     if (!GameInteractor::CanSpawnActor()) {
         return;
     }
     PlayState* play = gPlayState;
+    if (play->sceneNum == SCENE_FOREST_TEMPLE) {
+        if (StandardDungeonTrialAllowed(play) && !ResourceMgr_IsSceneMasterQuest(play->sceneNum)) {
+            UpdateForestChestTrial(play);
+        }
+        return;
+    }
     const bool atLake = play->sceneNum == SCENE_LAKE_HYLIA;
     const bool atFireTemple = play->sceneNum == SCENE_FIRE_TEMPLE;
     if (!atLake && !atFireTemple && play->sceneNum != SCENE_HYRULE_FIELD) {
@@ -222,10 +333,7 @@ void Update() {
         SPDLOG_INFO("[EEE gate] Unfinished Fire Temple encounter reset on room exit");
     }
     if (atFireTemple && play->roomCtx.curRoom.num != FireTempleEntranceRoom) {
-        if (LINK_IS_ADULT && !IS_RANDO && gSaveContext.sceneSetupIndex < 4 &&
-            play->transitionTrigger == TRANS_TRIGGER_OFF && play->transitionMode == TRANS_MODE_OFF &&
-            !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) &&
-            !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemySizes"), 0)) {
+        if (StandardDungeonTrialAllowed(play)) {
             UpdateGateTrial(play);
         }
         return;
@@ -317,6 +425,9 @@ void RegisterHooks() {
         }
     });
     COND_HOOK(OnActorDestroy, true, [](void* destroyed) {
+        if (chestTrial.extra == destroyed) {
+            chestTrial.extra = nullptr;
+        }
         for (auto* stalfos : dungeonStalfos) {
             if (stalfos->actor == destroyed) {
                 stalfos->actor = nullptr;
@@ -360,6 +471,11 @@ void RegisterWidgets() {
                      .Format("%d")
                      .Tooltip("Use a disposable save. Enable before entering the uncleared Torch Slug and Fire Keese room "
                               "with a barred clear shutter. Logs the trial and adds one Stalfos."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Forest Temple Chest Test", WIDGET_CVAR_SLIDER_INT)
+        .CVar(ForestChestSetting)
+        .Options(UIWidgets::IntSliderOptions().Min(0).Max(1).DefaultValue(0)
+                     .Format("%d")
+                     .Tooltip("Standard Forest Temple, first Stalfos chest. Enable before entering room 6."));
 }
 static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);
