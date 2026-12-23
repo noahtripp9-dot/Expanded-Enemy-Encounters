@@ -41,4 +41,24 @@ class VisitBudget {
     int attempts = 0;
     int wait = Delay;
 };
+
+class DungeonStalfos {
+  public:
+    void Defeat() { defeated = true; }
+    void Unload() {
+        if (!defeated) {
+            budget.Reset();
+        }
+    }
+    int Attempts() const { return budget.Attempts(); }
+
+    template <typename TrySpawn>
+    void Tick(TrySpawn trySpawn) {
+        budget.Tick(1, 0, !defeated, trySpawn);
+    }
+
+  private:
+    VisitBudget budget;
+    bool defeated = false;
+};
 }

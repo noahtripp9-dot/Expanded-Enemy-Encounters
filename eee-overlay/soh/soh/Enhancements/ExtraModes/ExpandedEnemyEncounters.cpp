@@ -26,17 +26,23 @@ constexpr char LakeSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.LakeSta
 constexpr int LakeMaxStalfos = 2;
 constexpr char FireTempleSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FireTempleEntranceStalfos");
 constexpr int FireTempleEntranceRoom = 0;
+constexpr int FireTempleTorchSlugRoom = 15;
 constexpr char FireTempleGateSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FireTempleGateTest");
 EEE::VisitBudget budget;
 
+struct TrackedStalfos {
+    EEE::DungeonStalfos visit;
+    Actor* actor = nullptr;
+};
+TrackedStalfos lobbyStalfos;
+
 struct GateTrial {
-    EEE::VisitBudget budget;
-    int room = -1;
+    TrackedStalfos stalfos;
     int shutterIndex = -1;
-    Actor* extra = nullptr;
     int previousState = -1;
 };
 GateTrial gateTrial;
+TrackedStalfos* const dungeonStalfos[] = {&lobbyStalfos, &gateTrial.stalfos};
 
 void ResetVisit() {
     if (budget.Attempts() != 0) {
@@ -44,6 +50,7 @@ void ResetVisit() {
                      budget.Attempts());
     }
     budget.Reset();
+    lobbyStalfos = {};
     gateTrial = {};
 }
 
@@ -118,7 +125,7 @@ DoorShutter* FindClearShutter(PlayState* play, int shutterIndex) {
 
 void UpdateGateTrial(PlayState* play) {
     const int room = play->roomCtx.curRoom.num;
-    if (room <= 0 || (gateTrial.room >= 0 && gateTrial.room != room) || play->roomCtx.status != 0) {
+    if (room != FireTempleTorchSlugRoom || play->roomCtx.status != 0) {
         return;
     }
 
@@ -126,32 +133,28 @@ void UpdateGateTrial(PlayState* play) {
     const bool clear = Flags_GetClear(play, room);
     const bool tempClear = Flags_GetTempClear(play, room);
     int nativeCount = 0;
-    bool onlySlugs = true;
+    bool expectedEnemies = true;
     bool extraAlive = false;
     for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; actor; actor = actor->next) {
         if (actor->room != room || actor->update == nullptr) {
             continue;
         }
-        if (actor == gateTrial.extra && actor->id == ACTOR_EN_TEST) {
+        if (actor == gateTrial.stalfos.actor && actor->id == ACTOR_EN_TEST) {
             extraAlive = true;
             continue;
         }
         ++nativeCount;
-        onlySlugs = onlySlugs && actor->id == ACTOR_EN_BW;
+        expectedEnemies = expectedEnemies && (actor->id == ACTOR_EN_BW || actor->id == ACTOR_EN_FIREFLY);
     }
 
-    if (!extraAlive) {
-        gateTrial.extra = nullptr;
-    }
-    if (gateTrial.room < 0) {
-        if (!armed || clear || tempClear || nativeCount == 0 || !onlySlugs) {
+    if (gateTrial.shutterIndex < 0) {
+        if (!armed || clear || tempClear || nativeCount == 0 || !expectedEnemies) {
             return;
         }
         const auto* waiting = FindClearShutter(play, -1);
         if (waiting == nullptr) {
             return;
         }
-        gateTrial.room = room;
         gateTrial.shutterIndex = static_cast<u16>(waiting->dyna.actor.params) >> 10;
         SPDLOG_INFO("[EEE gate] Trial started in Fire Temple room {}", room);
     }
@@ -179,21 +182,21 @@ void UpdateGateTrial(PlayState* play) {
     if (totalActors >= 180 || play->actorCtx.actorLists[ACTORCAT_ENEMY].length >= 16) {
         return;
     }
-    gateTrial.budget.Tick(1, 0, true, [&](EEE::Enemy, int attempt) {
+    gateTrial.stalfos.visit.Tick([&](EEE::Enemy, int attempt) {
         Vec3f pos{};
         if (!FindPosition(play, player->actor.world.pos, attempt, pos, 0.66f)) {
-            if (gateTrial.budget.Attempts() == EEE::VisitBudget::MaxAttempts) {
+            if (gateTrial.stalfos.visit.Attempts() == EEE::VisitBudget::MaxAttempts) {
                 SPDLOG_WARN("[EEE gate] Placement attempts exhausted in room {}", room);
             }
             return false;
         }
-        gateTrial.extra = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_TEST, pos.x, pos.y, pos.z, 0, 0, 0, 2);
-        if (gateTrial.extra != nullptr) {
+        gateTrial.stalfos.actor = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_TEST, pos.x, pos.y, pos.z, 0, 0, 0, 2);
+        if (gateTrial.stalfos.actor != nullptr) {
             SPDLOG_INFO("[EEE gate] Extra Stalfos spawned in room {}", room);
         } else {
             SPDLOG_WARN("[EEE gate] Actor spawn declined in room {} (attempt {})", room, attempt + 1);
         }
-        return gateTrial.extra != nullptr;
+        return gateTrial.stalfos.actor != nullptr;
     });
 }
 
@@ -254,7 +257,7 @@ void Update() {
     if (total >= 180 || play->actorCtx.actorLists[ACTORCAT_ENEMY].length >= 16) {
         return;
     }
-    budget.Tick(stalfos, wolfos, true, [&](EEE::Enemy enemy, int attempt) {
+    const auto trySpawn = [&](EEE::Enemy enemy, int attempt) {
         const Vec3f& origin = player->actor.world.pos;
         Vec3f pos{};
         if (!FindPosition(play, origin, attempt, pos)) {
@@ -277,6 +280,9 @@ void Update() {
         const s16 actorId = isWolfos ? ACTOR_EN_WF : ACTOR_EN_TEST;
         const s16 params = isWolfos ? -256 : 2;
         Actor* extra = Actor_Spawn(&play->actorCtx, play, actorId, pos.x, pos.y, pos.z, 0, 0, 0, params);
+        if (atFireTemple) {
+            lobbyStalfos.actor = extra;
+        }
         if (extra != nullptr) {
             osSyncPrintf("[EEE] Spawned %s on attempt %d\n", isWolfos ? "Wolfos" : "Stalfos", attempt + 1);
         }
@@ -284,10 +290,32 @@ void Update() {
             osSyncPrintf("[EEE] Lake Hylia actor spawn rejected on attempt %d\n", attempt + 1);
         }
         return extra != nullptr;
-    });
+    };
+    if (atFireTemple) {
+        lobbyStalfos.visit.Tick(trySpawn);
+    } else {
+        budget.Tick(stalfos, wolfos, true, trySpawn);
+    }
 }
 
 void RegisterHooks() {
+    COND_HOOK(OnEnemyDefeat, true, [](void* defeated) {
+        for (auto* stalfos : dungeonStalfos) {
+            if (stalfos->actor == defeated) {
+                stalfos->visit.Defeat();
+                SPDLOG_INFO("[EEE dungeon] Extra Stalfos defeated in room {}",
+                            static_cast<int>(stalfos->actor->room));
+            }
+        }
+    });
+    COND_HOOK(OnActorDestroy, true, [](void* destroyed) {
+        for (auto* stalfos : dungeonStalfos) {
+            if (stalfos->actor == destroyed) {
+                stalfos->actor = nullptr;
+                stalfos->visit.Unload();
+            }
+        }
+    });
     COND_HOOK(OnSceneInit, true, [](int16_t) { ResetVisit(); });
     COND_HOOK(OnPlayDestroy, true, []() { ResetVisit(); });
     COND_HOOK(OnGameFrameUpdate, true, Update);
@@ -317,12 +345,12 @@ void RegisterWidgets() {
         .Options(UIWidgets::IntSliderOptions().Min(0).Max(1).DefaultValue(0)
                      .Format("%d extra Stalfos")
                      .Tooltip("Standard Fire Temple entrance lobby only. Stand on a broad, flat landing. "
-                              "At most one extra per dungeon visit."));
+                              "A surviving extra returns on backtracking. A defeated extra stays dead for the visit."));
     SohGui::mSohMenu->AddWidget(path, "EEE Fire Temple Door Test", WIDGET_CVAR_SLIDER_INT)
         .CVar(FireTempleGateSetting)
         .Options(UIWidgets::IntSliderOptions().Min(0).Max(1).DefaultValue(0)
                      .Format("%d")
-                     .Tooltip("Use a disposable save. Enable before entering an uncleared Torch Slug room "
+                     .Tooltip("Use a disposable save. Enable before entering the uncleared Torch Slug and Fire Keese room "
                               "with a barred clear shutter. Logs the trial and adds one Stalfos."));
 }
 static RegisterShipInitFunc init(RegisterHooks);

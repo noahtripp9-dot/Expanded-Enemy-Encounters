@@ -58,5 +58,30 @@ int main() {
         });
     }
     assert(budget.Spawned() == 1 && budget.Attempts() == 1);
+    EEE::DungeonStalfos dungeonEnemy;
+    int dungeonSpawns = 0;
+    auto runRoom = [&] {
+        for (int frame = 0; frame < 1000; ++frame) {
+            dungeonEnemy.Tick([&](EEE::Enemy enemy, int) {
+                assert(enemy == EEE::Enemy::Stalfos);
+                ++dungeonSpawns;
+                return true;
+            });
+        }
+    };
+    runRoom();
+    runRoom();
+    assert(dungeonSpawns == 1);
+    dungeonEnemy.Unload();
+    runRoom();
+    assert(dungeonSpawns == 2);
+    dungeonEnemy.Defeat();
+    dungeonEnemy.Unload();
+    runRoom();
+    assert(dungeonSpawns == 2);
+    dungeonEnemy = {};
+    runRoom();
+    assert(dungeonSpawns == 3);
+
     std::cout << "PASS: disabled, mixed and single species, caps, delay, toggle, visit reset and retries\n";
 }
