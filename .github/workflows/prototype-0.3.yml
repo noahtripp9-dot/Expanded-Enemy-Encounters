@@ -1,4 +1,4 @@
-name: EEE Development - Prototype 0.7 Windows
+name: EEE Development - Prototype 0.8 Windows
 on:
   workflow_dispatch:
   push:
@@ -257,7 +257,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: eee-prototype-07-cache-stats
+        name: eee-prototype-08-cache-stats
         path: |
           cache-stats.json
           cache-write-diagnostics.json
@@ -274,7 +274,7 @@ jobs:
     - name: Upload build
       uses: actions/upload-artifact@v7
       with:
-        name: soh-windows-eee-prototype-07
+        name: soh-windows-eee-prototype-08
         path: soh-windows
         retention-days: 7
         overwrite: true

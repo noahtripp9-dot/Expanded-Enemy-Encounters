@@ -1,7 +1,7 @@
 #pragma once
 
 namespace EEE {
-enum class Enemy { Stalfos, Wolfos };
+enum class SpawnSlot { Primary, Secondary };
 enum class RetryPolicy { Bounded, UntilTarget };
 constexpr int MaxDensity = 4;
 
@@ -23,16 +23,16 @@ class VisitBudget {
     static constexpr int RetryDelay = 25;
 
     void Reset() { *this = VisitBudget{}; }
-    int Spawned() const { return stalfos + wolfos; }
-    int Spawned(Enemy enemy) const { return enemy == Enemy::Stalfos ? stalfos : wolfos; }
+    int Spawned() const { return primary + secondary; }
+    int Spawned(SpawnSlot slot) const { return slot == SpawnSlot::Primary ? primary : secondary; }
     int Attempts() const { return attempts; }
 
     template <typename TrySpawn>
-    void Tick(int requestedStalfos, int requestedWolfos, bool eligible, TrySpawn trySpawn,
+    void Tick(int requestedPrimary, int requestedSecondary, bool eligible, TrySpawn trySpawn,
               RetryPolicy retry = RetryPolicy::Bounded) {
-        const bool wantsStalfos = stalfos < requestedStalfos && stalfos < MaxPerType;
-        const bool wantsWolfos = wolfos < requestedWolfos && wolfos < MaxPerType;
-        if (!eligible || (!wantsStalfos && !wantsWolfos) ||
+        const bool wantsPrimary = primary < requestedPrimary && primary < MaxPerType;
+        const bool wantsSecondary = secondary < requestedSecondary && secondary < MaxPerType;
+        if (!eligible || (!wantsPrimary && !wantsSecondary) ||
             (retry == RetryPolicy::Bounded && attempts >= MaxAttempts)) {
             return;
         }
@@ -41,16 +41,16 @@ class VisitBudget {
             return;
         }
         const int attempt = attempts++;
-        const bool chooseWolfos = wantsWolfos && (!wantsStalfos || attempt % 2 != 0);
-        if (trySpawn(chooseWolfos ? Enemy::Wolfos : Enemy::Stalfos, attempt)) {
-            ++(chooseWolfos ? wolfos : stalfos);
+        const bool chooseSecondary = wantsSecondary && (!wantsPrimary || attempt % 2 != 0);
+        if (trySpawn(chooseSecondary ? SpawnSlot::Secondary : SpawnSlot::Primary, attempt)) {
+            ++(chooseSecondary ? secondary : primary);
         }
         wait = RetryDelay;
     }
 
   private:
-    int stalfos = 0;
-    int wolfos = 0;
+    int primary = 0;
+    int secondary = 0;
     int attempts = 0;
     int wait = Delay;
 };

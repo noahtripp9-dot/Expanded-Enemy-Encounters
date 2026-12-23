@@ -34,21 +34,46 @@ constexpr int ForestChestFlag = 0;
 
 enum class EncounterKind { Overworld, DungeonLobby, ClearShutter, ClearChest };
 
+struct EnemyVariant {
+    const char* name;
+    s16 actor;
+    s16 params;
+    float height;
+};
+constexpr EnemyVariant Stalfos{"Stalfos", ACTOR_EN_TEST, 2, 0.0f};
+constexpr EnemyVariant Wolfos{"Wolfos", ACTOR_EN_WF, -256, 0.0f};
+constexpr EnemyVariant RedTektite{"Red Tektite", ACTOR_EN_TITE, -1, 0.0f};
+constexpr EnemyVariant TorchSlug{"Torch Slug", ACTOR_EN_BW, 0, 0.0f};
+constexpr EnemyVariant Guay{"Guay", ACTOR_EN_CROW, 0, 75.0f};
+constexpr int GuayCap = 2;
+
+struct EncounterSlot {
+    const EnemyVariant* variant;
+    int cap;
+};
 struct Encounter {
     s16 scene;
     int room;
     EncounterKind kind;
-    int stalfosCap;
-    int wolfosCap;
+    EncounterSlot primary;
+    EncounterSlot secondary;
 };
 
 constexpr Encounter Encounters[] = {
-    {SCENE_HYRULE_FIELD, 0, EncounterKind::Overworld, EEE::MaxDensity, EEE::MaxDensity},
-    {SCENE_LAKE_HYLIA, 0, EncounterKind::Overworld, 2, 0},
-    {SCENE_FIRE_TEMPLE, 0, EncounterKind::DungeonLobby, 1, 0},
-    {SCENE_FIRE_TEMPLE, FireTempleTorchSlugRoom, EncounterKind::ClearShutter, 1, 0},
-    {SCENE_FOREST_TEMPLE, ForestChestRoom, EncounterKind::ClearChest, 1, 0},
+    {SCENE_HYRULE_FIELD, 0, EncounterKind::Overworld, {&Stalfos, EEE::MaxDensity}, {&Wolfos, EEE::MaxDensity}},
+    {SCENE_LAKE_HYLIA, 0, EncounterKind::Overworld, {&Stalfos, 2}, {}},
+    {SCENE_DEATH_MOUNTAIN_TRAIL, 0, EncounterKind::Overworld, {&RedTektite, 2}, {&TorchSlug, 2}},
+    {SCENE_GERUDO_VALLEY, 0, EncounterKind::Overworld, {&Guay, GuayCap}, {}},
+    {SCENE_FIRE_TEMPLE, 0, EncounterKind::DungeonLobby, {&Stalfos, 1}, {}},
+    {SCENE_FIRE_TEMPLE, FireTempleTorchSlugRoom, EncounterKind::ClearShutter, {&Stalfos, 1}, {}},
+    {SCENE_FOREST_TEMPLE, ForestChestRoom, EncounterKind::ClearChest, {&Stalfos, 1}, {}},
 };
+
+struct TrackedGuay {
+    Actor* actor = nullptr;
+    bool defeated = false;
+};
+TrackedGuay regionalGuays[GuayCap];
 
 EEE::VisitBudget budget;
 
@@ -83,6 +108,9 @@ void ResetVisit() {
     budget.Reset();
     ironKnuckleSpawned = false;
     ironKnuckle = nullptr;
+    for (auto& guay : regionalGuays) {
+        guay = {};
+    }
     lobbyStalfos = {};
     gateTrial = {};
     chestTrial = {};
@@ -145,9 +173,9 @@ bool FindPosition(PlayState* play, const Vec3f& origin, int attempt, Vec3f& pos,
     return true;
 }
 
-bool FindFieldPosition(PlayState* play, const Vec3f& origin, EEE::Enemy enemy, int attempt, Vec3f& pos) {
+bool FindFieldPosition(PlayState* play, const Vec3f& origin, EEE::SpawnSlot slot, int attempt, Vec3f& pos) {
     // Keep Wolfos within their 240-unit emergence distance. Try every direction for each species.
-    const bool wolfos = enemy == EEE::Enemy::Wolfos;
+    const bool wolfos = slot == EEE::SpawnSlot::Secondary;
     const float outer = wolfos ? 0.66f : 1.0f;
     const float inner = wolfos ? 0.54f : 0.78f;
     for (float scale : {outer, inner}) {
@@ -156,6 +184,46 @@ bool FindFieldPosition(PlayState* play, const Vec3f& origin, EEE::Enemy enemy, i
                 return true;
             }
         }
+    }
+    return false;
+}
+
+bool FindRegionalPosition(PlayState* play, const Vec3f& origin, const EnemyVariant& variant, int attempt, Vec3f& pos) {
+    constexpr float clearance[][2] = {{105, 0}, {-105, 0}, {0, 105}, {0, -105}};
+    for (int offset = 0; offset < 8; ++offset) {
+        if (!FindPosition(play, origin, attempt % 8 + offset, pos, 0.80f)) {
+            continue;
+        }
+        const Vec3f ground = pos;
+        bool usable = true;
+        for (const auto& sample : clearance) {
+            float y;
+            if (!GroundAt(play, ground.x + sample[0], ground.z + sample[1], ground.y, y) ||
+                std::fabs(y - ground.y) > 28.0f) {
+                usable = false;
+                break;
+            }
+        }
+        // Avoid placing extras across a drop or narrow bridge even when the end point has a floor.
+        for (int step = 1; usable && step < 4; ++step) {
+            const float fraction = step / 4.0f;
+            const float x = origin.x + fraction * (ground.x - origin.x);
+            const float z = origin.z + fraction * (ground.z - origin.z);
+            const float referenceY = origin.y + fraction * (ground.y - origin.y);
+            float y;
+            usable = GroundAt(play, x, z, referenceY, y) && std::fabs(y - referenceY) <= 24.0f;
+        }
+        if (!usable) {
+            continue;
+        }
+        pos.y += variant.height;
+        if (variant.height > 0.0f) {
+            Vec3f air = pos;
+            if (BgCheck_SphVsFirstPoly(&play->colCtx, &air, 40.0f)) {
+                continue;
+            }
+        }
+        return true;
     }
     return false;
 }
@@ -288,7 +356,7 @@ void UpdateGateTrial(PlayState* play, bool armed) {
     if (!CanAddEnemy(play)) {
         return;
     }
-    gateTrial.stalfos.visit.Tick([&](EEE::Enemy, int attempt) {
+    gateTrial.stalfos.visit.Tick([&](EEE::SpawnSlot, int attempt) {
         Vec3f pos{};
         if (!FindPosition(play, player->actor.world.pos, attempt, pos, 0.66f)) {
             if (gateTrial.stalfos.visit.Attempts() == EEE::VisitBudget::MaxAttempts) {
@@ -392,6 +460,13 @@ void Update() {
         return;
     }
     PlayState* play = gPlayState;
+    for (auto& guay : regionalGuays) {
+        if (guay.actor != nullptr && guay.defeated && guay.actor->draw == nullptr && guay.actor->update != nullptr) {
+            // The native Guay has finished its death animation and dropped its item.
+            // Remove only this extra before its native timed respawn.
+            Actor_Kill(guay.actor);
+        }
+    }
     if (play->roomCtx.status != 0) {
         return;
     }
@@ -426,17 +501,17 @@ void Update() {
 
     const bool enabled = CVarGetInteger(EnabledSetting, 0) != 0;
     const int density = CVarGetInteger(DensitySetting, 1);
-    const int stalfos = EEE::CountAtDensity(enabled, density, encounter->stalfosCap);
-    const int wolfos = EEE::CountAtDensity(enabled, density, encounter->wolfosCap);
+    const int primary = EEE::CountAtDensity(enabled, density, encounter->primary.cap);
+    const int secondary = EEE::CountAtDensity(enabled, density, encounter->secondary.cap);
     if (encounter->kind == EncounterKind::ClearShutter) {
-        UpdateGateTrial(play, stalfos > 0);
+        UpdateGateTrial(play, primary > 0);
         return;
     }
     if (encounter->kind == EncounterKind::ClearChest) {
-        UpdateForestChestTrial(play, stalfos > 0);
+        UpdateForestChestTrial(play, primary > 0);
         return;
     }
-    if (stalfos == 0 && wolfos == 0) {
+    if (primary == 0 && secondary == 0) {
         return;
     }
 
@@ -446,6 +521,7 @@ void Update() {
         return;
     }
     const bool atField = play->sceneNum == SCENE_HYRULE_FIELD;
+    const bool regional = play->sceneNum == SCENE_DEATH_MOUNTAIN_TRAIL || play->sceneNum == SCENE_GERUDO_VALLEY;
     const bool atFireTemple = encounter->kind == EncounterKind::DungeonLobby;
     const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
     const Actor* anchor = mounted ? player->rideActor : &player->actor;
@@ -458,10 +534,13 @@ void Update() {
         return;
     }
 
-    const auto trySpawn = [&](EEE::Enemy enemy, int attempt) {
+    const auto trySpawn = [&](EEE::SpawnSlot slot, int attempt) {
+        const auto& definition = slot == EEE::SpawnSlot::Primary ? encounter->primary : encounter->secondary;
+        const EnemyVariant& variant = *definition.variant;
         Vec3f pos{};
-        const bool placed = atField ? FindFieldPosition(play, origin, enemy, attempt, pos)
-                                    : FindPosition(play, origin, attempt, pos);
+        const bool placed = atField ? FindFieldPosition(play, origin, slot, attempt, pos)
+                            : regional ? FindRegionalPosition(play, origin, variant, attempt, pos)
+                                       : FindPosition(play, origin, attempt, pos);
         if (!placed) {
             return false;
         }
@@ -477,21 +556,27 @@ void Update() {
                 }
             }
         }
-        // Stalfos variant 2 skips miniboss music. Normal Wolfos uses the 0xFF no-switch sentinel.
-        const bool isWolfos = enemy == EEE::Enemy::Wolfos;
-        const s16 actorId = isWolfos ? ACTOR_EN_WF : ACTOR_EN_TEST;
-        const s16 params = isWolfos ? -256 : 2;
-        Actor* extra = Actor_Spawn(&play->actorCtx, play, actorId, pos.x, pos.y, pos.z, 0, 0, 0, params);
+        Actor* extra = Actor_Spawn(&play->actorCtx, play, variant.actor, pos.x, pos.y, pos.z, 0, 0, 0, variant.params);
         if (atFireTemple) {
             lobbyStalfos.actor = extra;
         }
-        if (extra != nullptr) {
-            osSyncPrintf("[EEE] Spawned %s on attempt %d\n", isWolfos ? "Wolfos" : "Stalfos", attempt + 1);
+        if (extra != nullptr && variant.actor == ACTOR_EN_CROW) {
+            for (auto& guay : regionalGuays) {
+                if (guay.actor == nullptr) {
+                    guay = {extra, false};
+                    break;
+                }
+            }
         }
-        if (atField && extra != nullptr) {
-            const int target = isWolfos ? wolfos : stalfos;
-            SPDLOG_INFO("[EEE field] {} {}/{} spawned; mounted={}", isWolfos ? "Wolfos" : "Stalfos",
-                        budget.Spawned(enemy) + 1, target, mounted);
+        if (extra != nullptr && (atField || regional)) {
+            const int target = slot == EEE::SpawnSlot::Primary ? primary : secondary;
+            if (atField) {
+                SPDLOG_INFO("[EEE field] {} {}/{} spawned; mounted={}", variant.name,
+                            budget.Spawned(slot) + 1, target, mounted);
+            } else {
+                SPDLOG_INFO("[EEE region] scene={} {} {}/{} spawned", play->sceneNum, variant.name,
+                            budget.Spawned(slot) + 1, target);
+            }
         }
         if (play->sceneNum == SCENE_LAKE_HYLIA && extra == nullptr) {
             osSyncPrintf("[EEE] Lake Hylia actor spawn rejected on attempt %d\n", attempt + 1);
@@ -501,13 +586,18 @@ void Update() {
     if (atFireTemple) {
         lobbyStalfos.visit.Tick(trySpawn);
     } else {
-        budget.Tick(stalfos, wolfos, true, trySpawn,
-                    atField ? EEE::RetryPolicy::UntilTarget : EEE::RetryPolicy::Bounded);
+        budget.Tick(primary, secondary, true, trySpawn,
+                    (atField || regional) ? EEE::RetryPolicy::UntilTarget : EEE::RetryPolicy::Bounded);
     }
 }
 
 void RegisterHooks() {
     COND_HOOK(OnEnemyDefeat, true, [](void* defeated) {
+        for (auto& guay : regionalGuays) {
+            if (guay.actor == defeated) {
+                guay.defeated = true;
+            }
+        }
         if (ironKnuckle == defeated) {
             SPDLOG_INFO("[EEE miniboss] Iron Knuckle defeated; remains gone for this visit");
         }
@@ -520,6 +610,11 @@ void RegisterHooks() {
         }
     });
     COND_HOOK(OnActorDestroy, true, [](void* destroyed) {
+        for (auto& guay : regionalGuays) {
+            if (guay.actor == destroyed) {
+                guay = {};
+            }
+        }
         if (ironKnuckle == destroyed) {
             ironKnuckle = nullptr;
         }
@@ -550,6 +645,7 @@ void RegisterWidgets() {
         .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxDensity).DefaultValue(1)
                      .Format("%d")
                      .Tooltip("Hyrule Field adds up to four of each species. Lake Hylia caps at two Stalfos. "
+                              "Death Mountain Trail adds up to two of each species; Gerudo Valley adds up to two Guays. "
                               "Supported dungeon rooms cap at one extra."));
     SohGui::mSohMenu->AddWidget(path, "EEE Field Iron Knuckle", WIDGET_CVAR_CHECKBOX)
         .CVar(IronKnuckleSetting)

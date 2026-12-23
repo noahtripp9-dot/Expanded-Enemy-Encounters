@@ -14,9 +14,9 @@ int main() {
     EEE::VisitBudget budget;
     int stalfos = 0;
     int wolfos = 0;
-    auto success = [&](EEE::Enemy enemy, int attempt) {
+    auto success = [&](EEE::SpawnSlot enemy, int attempt) {
         assert(attempt == budget.Attempts() - 1);
-        ++(enemy == EEE::Enemy::Stalfos ? stalfos : wolfos);
+        ++(enemy == EEE::SpawnSlot::Primary ? stalfos : wolfos);
         return true;
     };
     auto tick = [&](int requestedStalfos, int requestedWolfos, bool eligible, int frames) {
@@ -47,8 +47,8 @@ int main() {
     assert(budget.Attempts() == 0 && budget.Spawned() == 0);
     int failedWolfos = 0;
     for (int frame = 0; frame < 2000; ++frame) {
-        budget.Tick(1, 1, true, [&](EEE::Enemy enemy, int) {
-            if (enemy == EEE::Enemy::Wolfos) {
+        budget.Tick(1, 1, true, [&](EEE::SpawnSlot enemy, int) {
+            if (enemy == EEE::SpawnSlot::Secondary) {
                 ++failedWolfos;
                 return false;
             }
@@ -60,8 +60,8 @@ int main() {
 
     budget.Reset();
     for (int frame = 0; frame < 1000; ++frame) {
-        budget.Tick(0, 1, true, [](EEE::Enemy enemy, int) {
-            assert(enemy == EEE::Enemy::Wolfos);
+        budget.Tick(0, 1, true, [](EEE::SpawnSlot enemy, int) {
+            assert(enemy == EEE::SpawnSlot::Secondary);
             return true;
         });
     }
@@ -70,8 +70,8 @@ int main() {
     int dungeonSpawns = 0;
     auto runRoom = [&] {
         for (int frame = 0; frame < 1000; ++frame) {
-            dungeonEnemy.Tick([&](EEE::Enemy enemy, int) {
-                assert(enemy == EEE::Enemy::Stalfos);
+            dungeonEnemy.Tick([&](EEE::SpawnSlot enemy, int) {
+                assert(enemy == EEE::SpawnSlot::Primary);
                 ++dungeonSpawns;
                 return true;
             });
@@ -93,12 +93,12 @@ int main() {
 
     budget.Reset();
     for (int frame = 0; frame < 5000; ++frame) {
-        budget.Tick(4, 4, true, [](EEE::Enemy, int attempt) {
+        budget.Tick(4, 4, true, [](EEE::SpawnSlot, int attempt) {
             return attempt >= EEE::VisitBudget::MaxAttempts;
         }, EEE::RetryPolicy::UntilTarget);
     }
-    assert(budget.Spawned(EEE::Enemy::Stalfos) == 4);
-    assert(budget.Spawned(EEE::Enemy::Wolfos) == 4);
+    assert(budget.Spawned(EEE::SpawnSlot::Primary) == 4);
+    assert(budget.Spawned(EEE::SpawnSlot::Secondary) == 4);
     assert(budget.Attempts() == EEE::VisitBudget::MaxAttempts + 8);
     std::cout << "PASS: disabled, mixed and single species, caps, delay, toggle, visit reset and retries\n";
 }
