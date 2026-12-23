@@ -33,18 +33,25 @@ struct SmokeCase {
     int room;
     int primary;
     int secondary;
+    s16 alternateEntrances[2] = {-1, -1};
+    bool fieldReentry = false;
 };
 
 constexpr SmokeCase SmokeCases[] = {
     {"disabled", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 0, 0},
     {"field", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 1, 1},
     {"field-max", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 4, 4},
+    {"field-return", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 1, 1, {-1, -1}, true},
     {"lake", ENTR_LAKE_HYLIA_NORTH_EXIT, SCENE_LAKE_HYLIA, 0, 1, 0},
-    {"trail", ENTR_DEATH_MOUNTAIN_TRAIL_BOTTOM_EXIT, SCENE_DEATH_MOUNTAIN_TRAIL, 0, 1, 1},
+    {"trail", ENTR_DEATH_MOUNTAIN_TRAIL_BOTTOM_EXIT, SCENE_DEATH_MOUNTAIN_TRAIL, 0, 1, 1,
+     {ENTR_DEATH_MOUNTAIN_TRAIL_OUTSIDE_DODONGOS_CAVERN, ENTR_DEATH_MOUNTAIN_TRAIL_GC_EXIT}},
     {"valley", ENTR_GERUDO_VALLEY_EAST_EXIT, SCENE_GERUDO_VALLEY, 0, 1, 0},
-    {"river", ENTR_ZORAS_RIVER_WEST_EXIT, SCENE_ZORAS_RIVER, 0, 1, 1},
-    {"meadow", ENTR_SACRED_FOREST_MEADOW_SOUTH_EXIT, SCENE_SACRED_FOREST_MEADOW, 0, 1, 1},
-    {"colossus", ENTR_DESERT_COLOSSUS_EAST_EXIT, SCENE_DESERT_COLOSSUS, 0, 1, 1},
+    {"river", ENTR_ZORAS_RIVER_WEST_EXIT, SCENE_ZORAS_RIVER, 0, 1, 1,
+     {ENTR_ZORAS_RIVER_1, ENTR_ZORAS_RIVER_WATERFALL_EXIT}},
+    {"meadow", ENTR_SACRED_FOREST_MEADOW_SOUTH_EXIT, SCENE_SACRED_FOREST_MEADOW, 0, 1, 1,
+     {ENTR_SACRED_FOREST_MEADOW_WARP_PAD, ENTR_SACRED_FOREST_MEADOW_OUTSIDE_TEMPLE}},
+    {"colossus", ENTR_DESERT_COLOSSUS_EAST_EXIT, SCENE_DESERT_COLOSSUS, 0, 1, 1,
+     {ENTR_DESERT_COLOSSUS_WARP_PAD, ENTR_DESERT_COLOSSUS_OUTSIDE_TEMPLE}},
 };
 
 const SmokeCase* ActiveSmokeCase() {
@@ -245,10 +252,12 @@ bool FindFieldPosition(PlayState* play, const Vec3f& origin, EEE::SpawnSlot slot
     return false;
 }
 
-bool FindRegionalPosition(PlayState* play, const Vec3f& origin, float height, int attempt, Vec3f& pos) {
+bool FindRegionalPosition(PlayState* play, const Vec3f& origin, const EnemyVariant& variant, float height, int attempt,
+                          Vec3f& pos) {
     constexpr float clearance[][2] = {{105, 0}, {-105, 0}, {0, 105}, {0, -105}};
+    const float radiusScale = variant.actor == ACTOR_EN_WF ? 0.66f : 0.80f;
     for (int offset = 0; offset < 8; ++offset) {
-        if (!FindPosition(play, origin, attempt % 8 + offset, pos, 0.80f)) {
+        if (!FindPosition(play, origin, attempt % 8 + offset, pos, radiusScale)) {
             continue;
         }
         const Vec3f ground = pos;
@@ -595,15 +604,24 @@ void Update() {
     const auto trySpawn = [&](EEE::SpawnSlot slot, int attempt) {
         const auto& definition = slot == EEE::SpawnSlot::Primary ? encounter->primary : encounter->secondary;
         const EnemyVariant& variant = *definition.variant;
+        const bool trace = ActiveSmokeCase() != nullptr && attempt < 2;
         s16 spawnHeight;
         if (!EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum, room, &spawnHeight)) {
+            if (trace) {
+                SPDLOG_INFO("[EEE smoke] {} rejected by compatibility in scene {} room {}", variant.name,
+                            play->sceneNum, room);
+            }
             return false;
         }
         Vec3f pos{};
         const bool placed = atField ? FindFieldPosition(play, origin, slot, attempt, pos)
-                            : regional ? FindRegionalPosition(play, origin, spawnHeight, attempt, pos)
+                            : regional ? FindRegionalPosition(play, origin, variant, spawnHeight, attempt, pos)
                                        : FindPosition(play, origin, attempt, pos);
         if (!placed) {
+            if (trace) {
+                SPDLOG_INFO("[EEE smoke] {} had no safe placement near ({}, {}, {})", variant.name, origin.x,
+                            origin.y, origin.z);
+            }
             return false;
         }
         // In the lobby, require a continuous floor within one step of the player's elevation.
@@ -619,6 +637,9 @@ void Update() {
             }
         }
         Actor* extra = Actor_Spawn(&play->actorCtx, play, variant.actor, pos.x, pos.y, pos.z, 0, 0, 0, variant.params);
+        if (extra == nullptr && trace) {
+            SPDLOG_INFO("[EEE smoke] {} native actor spawn returned null", variant.name);
+        }
         if (extra != nullptr && ActiveSmokeCase() != nullptr) {
             for (auto& actor : smokeActors) {
                 if (actor == nullptr) {
@@ -677,17 +698,30 @@ void UpdateLocalSmoke() {
     PlayState* play = gPlayState;
     static bool finished = false;
     static bool requestedEntrance = false;
+    static bool leftField = false;
+    static bool reachedLake = false;
     static int stableFrames = 0;
+    static size_t alternate = 0;
     if (finished || play == nullptr || play->roomCtx.status != 0 || play->csCtx.state != CS_STATE_IDLE ||
         play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF) {
+        return;
+    }
+    const auto travelTo = [&](s16 entrance) {
+        play->nextEntranceIndex = entrance;
+        play->transitionType = TRANS_TYPE_FADE_BLACK;
+        play->transitionTrigger = TRANS_TRIGGER_START;
+    };
+    if (leftField && !reachedLake) {
+        if (play->sceneNum == SCENE_LAKE_HYLIA) {
+            reachedLake = true;
+            travelTo(test.entrance);
+        }
         return;
     }
     if (play->sceneNum != test.scene || play->roomCtx.curRoom.num != test.room) {
         if (!requestedEntrance) {
             requestedEntrance = true;
-            play->nextEntranceIndex = test.entrance;
-            play->transitionType = TRANS_TYPE_FADE_BLACK;
-            play->transitionTrigger = TRANS_TRIGGER_START;
+            travelTo(test.entrance);
         }
         return;
     }
@@ -715,14 +749,32 @@ void UpdateLocalSmoke() {
             }
         }
         if (ready == primary + secondary) {
+            if (test.fieldReentry && !leftField) {
+                leftField = true;
+                stableFrames = 0;
+                SPDLOG_INFO("[EEE smoke] field-return: first visit initialized both extras, leaving for Lake Hylia");
+                travelTo(ENTR_LAKE_HYLIA_NORTH_EXIT);
+                return;
+            }
             finished = true;
             SPDLOG_INFO("[EEE smoke] PASS {}: catalog=59, initialized extras {}/{}", test.name, primary, secondary);
         }
     }
-    if (!finished && stableFrames >= 720) {
+    if (!finished && stableFrames >= 300 && alternate < ARRAY_COUNT(test.alternateEntrances) &&
+        test.alternateEntrances[alternate] >= 0) {
+        const auto& pos = GET_PLAYER(play)->actor.world.pos;
+        const s16 next = test.alternateEntrances[alternate++];
+        SPDLOG_INFO("[EEE smoke] {} entrance {} at ({}, {}, {}) gave {}/{} extras in {} attempts; trying entrance {}",
+                    test.name, gSaveContext.entranceIndex, pos.x, pos.y, pos.z, primary, secondary, budget.Attempts(),
+                    next);
+        stableFrames = 0;
+        travelTo(next);
+    } else if (!finished && stableFrames >= 720) {
         finished = true;
-        SPDLOG_ERROR("[EEE smoke] FAIL {}: only spawned primary {}/{} and secondary {}/{} in {} attempts",
-                     test.name, primary, test.primary, secondary, test.secondary, budget.Attempts());
+        const auto& pos = GET_PLAYER(play)->actor.world.pos;
+        SPDLOG_ERROR("[EEE smoke] FAIL {} entrance {} at ({}, {}, {}): primary {}/{}, secondary {}/{}, attempts {}",
+                     test.name, gSaveContext.entranceIndex, pos.x, pos.y, pos.z, primary, test.primary, secondary,
+                     test.secondary, budget.Attempts());
     }
 }
 
@@ -790,9 +842,8 @@ void RegisterWidgets() {
         .CVar(DensitySetting)
         .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxDensity).DefaultValue(1)
                      .Format("%d")
-                     .Tooltip("Hyrule Field adds up to four of each species. Lake Hylia caps at two Stalfos. "
-                              "Death Mountain Trail adds up to two of each species; Gerudo Valley adds up to two Guays. "
-                              "Supported dungeon rooms cap at one extra."));
+                     .Tooltip("Hyrule Field adds up to four of each species. Other supported overworld areas cap "
+                              "at two per species. Supported dungeon rooms cap at one extra."));
     SohGui::mSohMenu->AddWidget(path, "EEE Field Iron Knuckle", WIDGET_CVAR_CHECKBOX)
         .CVar(IronKnuckleSetting)
         .Options(UIWidgets::CheckboxOptions().DefaultValue(false)

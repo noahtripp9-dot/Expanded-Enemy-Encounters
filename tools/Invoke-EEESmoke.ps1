@@ -1,9 +1,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$TestInstall,
-    [ValidateSet('disabled','field','field-max','lake','trail','valley','river','meadow','colossus')]
-    [string[]]$Cases = @('disabled','field','field-max','lake','trail','valley','river','meadow','colossus'),
-    [ValidateRange(30,300)][int]$TimeoutSeconds = 90
+    [ValidateSet('disabled','field','field-max','field-return','lake','trail','valley','river','meadow','colossus')]
+    [string[]]$Cases = @('disabled','field','field-max','field-return','lake','trail','valley','river','meadow','colossus'),
+    [ValidateRange(30,300)][int]$TimeoutSeconds = 120
 )
 
 $ErrorActionPreference = 'Stop'

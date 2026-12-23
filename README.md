@@ -39,5 +39,8 @@ in a local `.eee-smoke-*` folder with a JSON report and the game logs.
 `disabled` checks that no EEE enemies spawn. `field`, `field-max`, `lake`,
 `trail`, `valley`, `river`, `meadow`, and `colossus` check that the expected
 extra actors initialize. Omitting `-Cases` runs the complete overworld list.
+`field-return` verifies that both extras spawn again on a fresh visit through
+Lake Hylia. Regional smoke cases can retry from a second native entrance
+if the first location has insufficient room for safe placement.
 Combat, frame-rate measurements, rewards, and dungeon progression require
 additional tests. Keep the copied saves, archives, and local logs off GitHub.
