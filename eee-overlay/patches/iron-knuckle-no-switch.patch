@@ -1,0 +1,12 @@
+diff --git a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
+--- a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
++++ b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
+@@ -1451,7 +1451,7 @@ void EnIk_Init(Actor* thisx, PlayState* play) {
+     s32 flag = this->actor.params & 0xFF00;
+ 
+     if (((this->actor.params & 0xFF) == 0 && (Flags_GetEventChkInf(EVENTCHKINF_FINISHED_NABOORU_BATTLE))) ||
+-        (flag != 0 && Flags_GetSwitch(play, flag >> 8))) {
++        (flag != 0 && flag != 0xFF00 && Flags_GetSwitch(play, flag >> 8))) {
+         Actor_Kill(&this->actor);
+     } else {
+         ActorShape_Init(&this->actor.shape, 0.0f, ActorShadow_DrawCircle, 30.0f);

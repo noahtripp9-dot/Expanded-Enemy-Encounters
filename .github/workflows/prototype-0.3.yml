@@ -1,4 +1,4 @@
-name: EEE Development - Prototype 0.6 Windows
+name: EEE Development - Prototype 0.7 Windows
 on:
   workflow_dispatch:
   push:
@@ -155,6 +155,7 @@ jobs:
           test -s "eee-overlay/$p"
           cp "eee-overlay/$p" "$p"
         done
+        git apply --ignore-space-change eee-overlay/patches/iron-knuckle-no-switch.patch
         git status --short
     - name: Configure Developer Command Prompt
       uses: ilammy/msvc-dev-cmd@v1
@@ -256,7 +257,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: eee-prototype-06-cache-stats
+        name: eee-prototype-07-cache-stats
         path: |
           cache-stats.json
           cache-write-diagnostics.json
@@ -273,7 +274,7 @@ jobs:
     - name: Upload build
       uses: actions/upload-artifact@v7
       with:
-        name: soh-windows-eee-prototype-06
+        name: soh-windows-eee-prototype-07
         path: soh-windows
         retention-days: 7
         overwrite: true

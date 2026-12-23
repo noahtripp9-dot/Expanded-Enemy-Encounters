@@ -22,6 +22,11 @@ extern std::shared_ptr<SohMenu> mSohMenu;
 
 namespace {
 constexpr char EnabledSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Enabled");
+constexpr char IronKnuckleSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldIronKnuckle");
+// On the open slope east of the Lon Lon Ranch exit, away from the gate and road.
+constexpr Vec3f FieldIronKnuckleSite{-850.0f, 180.0f, 5700.0f};
+bool ironKnuckleSpawned = false;
+Actor* ironKnuckle = nullptr;
 constexpr char DensitySetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Density");
 constexpr int FireTempleTorchSlugRoom = 15;
 constexpr int ForestChestRoom = 6;
@@ -76,6 +81,8 @@ void ResetVisit() {
                      budget.Attempts());
     }
     budget.Reset();
+    ironKnuckleSpawned = false;
+    ironKnuckle = nullptr;
     lobbyStalfos = {};
     gateTrial = {};
     chestTrial = {};
@@ -160,6 +167,56 @@ bool CanAddEnemy(PlayState* play) {
         total += play->actorCtx.actorLists[category].length;
     }
     return total < 180 && play->actorCtx.actorLists[ACTORCAT_ENEMY].length < 16;
+}
+
+void UpdateFieldIronKnuckle(PlayState* play) {
+    if (ironKnuckleSpawned || !CVarGetInteger(IronKnuckleSetting, 0) ||
+        play->csCtx.state != CS_STATE_IDLE || play->gameplayFrames % 20 != 0 || !CanAddEnemy(play)) {
+        return;
+    }
+    Player* player = GET_PLAYER(play);
+    if (player == nullptr || (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0) {
+        return;
+    }
+    const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
+    const Actor* anchor = mounted ? player->rideActor : &player->actor;
+    if (anchor == nullptr || (anchor->bgCheckFlags & 1) == 0) {
+        return;
+    }
+    const Vec3f& origin = anchor->world.pos;
+    const float dx = origin.x - FieldIronKnuckleSite.x;
+    const float dz = origin.z - FieldIronKnuckleSite.z;
+    const float distanceSquared = dx * dx + dz * dz;
+    if (!std::isfinite(distanceSquared) || distanceSquared < 220.0f * 220.0f ||
+        distanceSquared > 1500.0f * 1500.0f) {
+        return;
+    }
+
+    Vec3f pos = FieldIronKnuckleSite;
+    if (!GroundAt(play, pos.x, pos.z, pos.y, pos.y)) {
+        return;
+    }
+    constexpr float footprint[][2] = {{90, 0}, {-90, 0}, {0, 90}, {0, -90}};
+    for (const auto& offset : footprint) {
+        float y;
+        if (!GroundAt(play, pos.x + offset[0], pos.z + offset[1], pos.y, y) ||
+            std::fabs(y - pos.y) > 25.0f) {
+            return;
+        }
+    }
+    Vec3f torso{pos.x, pos.y + 90.0f, pos.z};
+    Vec3f upper{pos.x, pos.y + 155.0f, pos.z};
+    if (BgCheck_SphVsFirstPoly(&play->colCtx, &torso, 60.0f) ||
+        BgCheck_SphVsFirstPoly(&play->colCtx, &upper, 60.0f)) {
+        return;
+    }
+    // Non-story variant 1 with the engine's 0xFF no-switch sentinel.
+    constexpr s16 params = -255;
+    ironKnuckle = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_IK, pos.x, pos.y, pos.z, 0, 0, 0, params);
+    if (ironKnuckle != nullptr) {
+        ironKnuckleSpawned = true;
+        SPDLOG_INFO("[EEE miniboss] Iron Knuckle spawned east of Lon Lon Ranch");
+    }
 }
 
 DoorShutter* FindClearShutter(PlayState* play, int shutterIndex) {
@@ -363,6 +420,10 @@ void Update() {
         return;
     }
 
+    if (play->sceneNum == SCENE_HYRULE_FIELD) {
+        UpdateFieldIronKnuckle(play);
+    }
+
     const bool enabled = CVarGetInteger(EnabledSetting, 0) != 0;
     const int density = CVarGetInteger(DensitySetting, 1);
     const int stalfos = EEE::CountAtDensity(enabled, density, encounter->stalfosCap);
@@ -447,6 +508,9 @@ void Update() {
 
 void RegisterHooks() {
     COND_HOOK(OnEnemyDefeat, true, [](void* defeated) {
+        if (ironKnuckle == defeated) {
+            SPDLOG_INFO("[EEE miniboss] Iron Knuckle defeated; remains gone for this visit");
+        }
         for (auto* stalfos : dungeonStalfos) {
             if (stalfos->actor == defeated) {
                 stalfos->visit.Defeat();
@@ -456,6 +520,9 @@ void RegisterHooks() {
         }
     });
     COND_HOOK(OnActorDestroy, true, [](void* destroyed) {
+        if (ironKnuckle == destroyed) {
+            ironKnuckle = nullptr;
+        }
         if (chestTrial.extra == destroyed) {
             chestTrial.extra = nullptr;
         }
@@ -484,6 +551,11 @@ void RegisterWidgets() {
                      .Format("%d")
                      .Tooltip("Hyrule Field adds up to four of each species. Lake Hylia caps at two Stalfos. "
                               "Supported dungeon rooms cap at one extra."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Field Iron Knuckle", WIDGET_CVAR_CHECKBOX)
+        .CVar(IronKnuckleSetting)
+        .Options(UIWidgets::CheckboxOptions().DefaultValue(false)
+                     .Tooltip("One optional miniboss east of Lon Lon Ranch in adult Hyrule Field. "
+                              "It returns on a fresh field visit. Works independently of encounter density."));
 }
 static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);
