@@ -208,6 +208,7 @@ jobs:
       if: always()
       shell: pwsh
       run: |
+        if (-not (Get-Command sccache -ErrorAction SilentlyContinue)) { return }
         sccache --show-stats | Tee-Object -FilePath cache-stats.txt
         sccache --show-stats --stats-format=json | Set-Content -Encoding utf8 cache-stats.json
         if ($LASTEXITCODE -eq 0) {
@@ -234,7 +235,7 @@ jobs:
           'Backend service error (5xx)' = 0
           'Unclassified' = 0
         }
-        $diagnostic = [ordered]@{ log_present = (Test-Path -LiteralPath $env:SCCACHE_ERROR_LOG); write_errors = $counts }
+        $diagnostic = [ordered]@{ log_present = ($env:SCCACHE_ERROR_LOG -and (Test-Path -LiteralPath $env:SCCACHE_ERROR_LOG)); write_errors = $counts }
         if ($diagnostic.log_present) {
           foreach ($entry in (Select-String -LiteralPath $env:SCCACHE_ERROR_LOG -Pattern 'Error executing cache write:')) {
             $message = $entry.Line

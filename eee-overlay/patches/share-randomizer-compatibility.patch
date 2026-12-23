@@ -68,3 +68,4 @@ diff --git a/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp b/soh/soh/Enhan
 -        }
 +        *posY += EnemySpawnHeight(*actorId, *params);
      }
+ 
