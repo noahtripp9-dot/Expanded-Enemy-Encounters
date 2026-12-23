@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$TestInstall,
-    [ValidateSet('disabled','field','field-max','field-return','lake','trail','valley','river','meadow','colossus')]
+    [ValidateSet('disabled','field','field-max','field-return','lake','trail','valley','river','meadow','colossus',
+                 'fire-lobby','fresh')]
     [string[]]$Cases = @('disabled','field','field-max','field-return','lake','trail','valley','river','meadow','colossus'),
     [ValidateRange(30,300)][int]$TimeoutSeconds = 120
 )
@@ -14,7 +15,11 @@ $log = Join-Path $install 'logs/Ship of Harkinian.log'
 if (-not (Test-Path -LiteralPath (Join-Path $install '.eee-checkpoints') -PathType Container)) {
     throw 'Run only in a staged EEE test install with copied checkpoints.'
 }
-if (-not (Test-Path -LiteralPath (Join-Path $install 'Save/file1.sav') -PathType Leaf)) {
+if ($Cases -contains 'fresh') {
+    if ($Cases.Count -ne 1 -or (Test-Path -LiteralPath (Join-Path $install 'Save/file1.sav'))) {
+        throw 'Run the fresh case by itself in a separately staged install with no save in slot 1.'
+    }
+} elseif (-not (Test-Path -LiteralPath (Join-Path $install 'Save/file1.sav') -PathType Leaf)) {
     throw 'This smoke test needs a copied adult save in slot 1.'
 }
 if (Get-Process -Name soh -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {

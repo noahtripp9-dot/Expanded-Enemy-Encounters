@@ -1,0 +1,21 @@
+diff --git a/soh/src/overlays/actors/ovl_player_actor/z_player.c b/soh/src/overlays/actors/ovl_player_actor/z_player.c
+--- a/soh/src/overlays/actors/ovl_player_actor/z_player.c
++++ b/soh/src/overlays/actors/ovl_player_actor/z_player.c
+@@ -2074,14 +2074,17 @@
+ }
+ 
++extern void EEE_AdjustLocalSmokeStick(PlayState* play, f32* magnitude, s16* angle);
++
+ void Player_ProcessControlStick(PlayState* play, Player* this) {
+     s8 spinAngle;
+     s8 direction;
+ 
+     this->prevControlStickMagnitude = sControlStickMagnitude;
+     this->prevControlStickAngle = sControlStickAngle;
+ 
+     func_80077D10(&sControlStickMagnitude, &sControlStickAngle, sControlInput);
++    EEE_AdjustLocalSmokeStick(play, &sControlStickMagnitude, &sControlStickAngle);
+ 
+     sControlStickWorldYaw = Camera_GetInputDirYaw(GET_ACTIVE_CAM(play)) + sControlStickAngle;
+ 
+     this->controlStickDataIndex = (this->controlStickDataIndex + 1) % 4;

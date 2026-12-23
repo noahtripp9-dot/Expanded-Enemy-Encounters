@@ -1,3 +1,38 @@
+diff --git a/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c b/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
+index 964ba69..0890721 100644
+--- a/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
++++ b/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
+@@ -1,6 +1,8 @@
+ ﻿#include "file_choose.h"
+ 
+ #include <string.h>
++
++extern s32 EEE_LocalSmokeMode(void);
+ #include <stdio.h>
+ 
+ #include "textures/title_static/title_static.h"
+@@ -2720,6 +2722,21 @@ void FileChoose_Main(GameState* thisx) {
+ 
+     Color_RGB8 helpTextColor = { 100, 255, 255 };
+ 
++    s32 smokeMode = EEE_LocalSmokeMode();
++    if (smokeMode != 0 && !CVarGetInteger(CVAR_DEVELOPER_TOOLS("DebugEnabled"), 0)) {
++        this->buttonIndex = FS_BTN_SELECT_FILE_1;
++        if (smokeMode == 2 && (!Save_GetSaveMetaInfo(0)->valid && ResourceMgr_GameHasOriginal())) {
++            gSaveContext.fileNum = this->buttonIndex;
++            this->questType[this->buttonIndex] = QUEST_NORMAL;
++            Sram_InitSave(this);
++            FileChoose_LoadGame(thisx);
++            return;
++        }
++        if (smokeMode == 1 && Save_GetSaveMetaInfo(0)->valid) {
++            FileChoose_LoadGame(thisx);
++            return;
++        }
++    }
+     GameInteractor_ExecuteOnFileChooseMain(thisx);
+ 
+     if (CVarGetInteger(CVAR_COSMETIC("Title.FileChoose.Changed"), 0)) {
 diff --git a/soh/src/overlays/gamestates/ovl_opening/z_opening.c b/soh/src/overlays/gamestates/ovl_opening/z_opening.c
 index a708767..0f5f5b2 100644
 --- a/soh/src/overlays/gamestates/ovl_opening/z_opening.c
@@ -17,28 +52,3 @@ index a708767..0f5f5b2 100644
      gSaveContext.gameMode = GAMEMODE_TITLE_SCREEN;
      this->state.running = false;
      gSaveContext.linkAge = 0;
-diff --git a/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c b/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
---- a/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
-+++ b/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
-@@ -1,5 +1,7 @@
- ﻿#include "file_choose.h"
- 
--#include <string.h>
-+#include <string.h>
-+
-+extern s32 EEE_LocalSmokeMode(void);
- #include <stdio.h>
- 
-@@ -2721,5 +2723,11 @@
-     Color_RGB8 helpTextColor = { 100, 255, 255 };
- 
--    GameInteractor_ExecuteOnFileChooseMain(thisx);
-+    if (EEE_LocalSmokeMode() != 0 && Save_GetSaveMetaInfo(0)->valid &&
-+        !CVarGetInteger(CVAR_DEVELOPER_TOOLS("DebugEnabled"), 0)) {
-+        this->buttonIndex = FS_BTN_SELECT_FILE_1;
-+        FileChoose_LoadGame(thisx);
-+        return;
-+    }
-+    GameInteractor_ExecuteOnFileChooseMain(thisx);
- 
-     if (CVarGetInteger(CVAR_COSMETIC("Title.FileChoose.Changed"), 0)) {

@@ -47,11 +47,24 @@ constexpr SmokeCase SmokeCases[] = {
      {ENTR_DEATH_MOUNTAIN_TRAIL_OUTSIDE_DODONGOS_CAVERN, ENTR_DEATH_MOUNTAIN_TRAIL_GC_EXIT}},
     {"valley", ENTR_GERUDO_VALLEY_EAST_EXIT, SCENE_GERUDO_VALLEY, 0, 1, 0},
     {"river", ENTR_ZORAS_RIVER_WEST_EXIT, SCENE_ZORAS_RIVER, 0, 1, 1,
-     {ENTR_ZORAS_RIVER_1, ENTR_ZORAS_RIVER_WATERFALL_EXIT}},
+     {ENTR_ZORAS_RIVER_3, -1}},
     {"meadow", ENTR_SACRED_FOREST_MEADOW_SOUTH_EXIT, SCENE_SACRED_FOREST_MEADOW, 0, 1, 1,
      {ENTR_SACRED_FOREST_MEADOW_WARP_PAD, ENTR_SACRED_FOREST_MEADOW_OUTSIDE_TEMPLE}},
     {"colossus", ENTR_DESERT_COLOSSUS_EAST_EXIT, SCENE_DESERT_COLOSSUS, 0, 1, 1,
      {ENTR_DESERT_COLOSSUS_WARP_PAD, ENTR_DESERT_COLOSSUS_OUTSIDE_TEMPLE}},
+    {"fire-lobby", ENTR_FIRE_TEMPLE_ENTRANCE, SCENE_FIRE_TEMPLE, 0, 1, 0},
+    {"fresh", ENTR_LINKS_HOUSE_CHILD_SPAWN, SCENE_LINKS_HOUSE, 0, 0, 0},
+};
+
+struct SmokeWaypoint {
+    s16 scene;
+    s16 entrance;
+    Vec3f destination;
+};
+
+constexpr SmokeWaypoint SmokeWaypoints[] = {
+    {SCENE_ZORAS_RIVER, ENTR_ZORAS_RIVER_WEST_EXIT, {-1478.0f, -20.0f, 1576.0f}},
+    {SCENE_SACRED_FOREST_MEADOW, ENTR_SACRED_FOREST_MEADOW_WARP_PAD, {10.0f, 500.0f, -2460.0f}},
 };
 
 const SmokeCase* ActiveSmokeCase() {
@@ -254,17 +267,23 @@ bool FindFieldPosition(PlayState* play, const Vec3f& origin, EEE::SpawnSlot slot
 
 bool FindRegionalPosition(PlayState* play, const Vec3f& origin, const EnemyVariant& variant, float height, int attempt,
                           Vec3f& pos) {
-    constexpr float clearance[][2] = {{105, 0}, {-105, 0}, {0, 105}, {0, -105}};
-    const float radiusScale = variant.actor == ACTOR_EN_WF ? 0.66f : 0.80f;
-    for (int offset = 0; offset < 8; ++offset) {
-        if (!FindPosition(play, origin, attempt % 8 + offset, pos, radiusScale)) {
+    constexpr float clearanceDirections[][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    constexpr float riverScales[] = {0.80f, 0.66f, 0.54f};
+    const bool atRiver = play->sceneNum == SCENE_ZORAS_RIVER;
+    // The river profile uses a Guay and a Red Tektite. Both fit dry banks that are
+    // narrower than the sites reserved for walking enemies on the mountain trail.
+    const float footprint = atRiver ? 65.0f : 105.0f;
+    const int searchCount = atRiver ? 8 * ARRAY_COUNT(riverScales) : 8;
+    for (int offset = 0; offset < searchCount; ++offset) {
+        const float scale = atRiver ? riverScales[offset / 8] : variant.actor == ACTOR_EN_WF ? 0.66f : 0.80f;
+        if (!FindPosition(play, origin, attempt % 8 + offset % 8, pos, scale)) {
             continue;
         }
         const Vec3f ground = pos;
         bool usable = true;
-        for (const auto& sample : clearance) {
+        for (const auto& sample : clearanceDirections) {
             float y;
-            if (!GroundAt(play, ground.x + sample[0], ground.z + sample[1], ground.y, y) ||
+            if (!GroundAt(play, ground.x + sample[0] * footprint, ground.z + sample[1] * footprint, ground.y, y) ||
                 std::fabs(y - ground.y) > 28.0f) {
                 usable = false;
                 break;
@@ -692,9 +711,6 @@ void Update() {
 
 void UpdateLocalSmoke() {
     const SmokeCase& test = *ActiveSmokeCase();
-    if (!GameInteractor::CanSpawnActor()) {
-        return;
-    }
     PlayState* play = gPlayState;
     static bool finished = false;
     static bool requestedEntrance = false;
@@ -702,6 +718,21 @@ void UpdateLocalSmoke() {
     static bool reachedLake = false;
     static int stableFrames = 0;
     static size_t alternate = 0;
+    if (std::strcmp(test.name, "fresh") == 0) {
+        if (!finished && GameInteractor::IsSaveLoaded() && play->sceneNum == test.scene && play->roomCtx.status == 0) {
+            finished = true;
+            if (!LINK_IS_ADULT && gSaveContext.fileNum == 0 && gSaveContext.ship.quest.id == QUEST_NORMAL &&
+                budget.Spawned() == 0) {
+                SPDLOG_INFO("[EEE smoke] PASS fresh: standard child save reached Link's House");
+            } else {
+                SPDLOG_ERROR("[EEE smoke] FAIL fresh: unexpected save, age, quest or extra enemies");
+            }
+        }
+        return;
+    }
+    if (!GameInteractor::CanSpawnActor()) {
+        return;
+    }
     if (finished || play == nullptr || play->roomCtx.status != 0 || play->csCtx.state != CS_STATE_IDLE ||
         play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF) {
         return;
@@ -730,6 +761,18 @@ void UpdateLocalSmoke() {
     if (catalogSize != 59) {
         finished = true;
         SPDLOG_ERROR("[EEE smoke] FAIL catalog size {}", catalogSize);
+        return;
+    }
+    if (test.scene == SCENE_FIRE_TEMPLE) {
+        const Actor* extra = lobbyStalfos.actor;
+        if (extra != nullptr && extra->id == ACTOR_EN_TEST && extra->init == nullptr && extra->update != nullptr) {
+            finished = true;
+            SPDLOG_INFO("[EEE smoke] PASS fire-lobby: extra Stalfos initialized");
+        } else if (stableFrames >= 720) {
+            finished = true;
+            SPDLOG_ERROR("[EEE smoke] FAIL fire-lobby: no live extra Stalfos after {} attempts",
+                         lobbyStalfos.visit.Attempts());
+        }
         return;
     }
     const int primary = budget.Spawned(EEE::SpawnSlot::Primary);
@@ -855,7 +898,42 @@ static RegisterMenuInitFunc menu(RegisterWidgets);
 }
 
 extern "C" s32 EEE_LocalSmokeMode() {
-    return ActiveSmokeCase() != nullptr;
+    const SmokeCase* test = ActiveSmokeCase();
+    if (test == nullptr) {
+        return 0;
+    }
+    return std::strcmp(test->name, "fresh") == 0 ? 2 : 1;
+}
+
+extern "C" void EEE_AdjustLocalSmokeStick(PlayState* play, f32* magnitude, s16* angle) {
+    const SmokeCase* test = ActiveSmokeCase();
+    if (test == nullptr || play->sceneNum != test->scene || !GameInteractor::CanSpawnActor() ||
+        play->roomCtx.status != 0 || play->transitionTrigger != TRANS_TRIGGER_OFF ||
+        play->transitionMode != TRANS_MODE_OFF) {
+        return;
+    }
+    for (const auto& waypoint : SmokeWaypoints) {
+        if (waypoint.scene != test->scene || waypoint.entrance != gSaveContext.entranceIndex) {
+            continue;
+        }
+        static int movementFrames = 0;
+        static bool arrived = false;
+        if (arrived || movementFrames >= 100) {
+            return;
+        }
+        const Vec3f& pos = GET_PLAYER(play)->actor.world.pos;
+        const float dx = waypoint.destination.x - pos.x;
+        const float dz = waypoint.destination.z - pos.z;
+        if (dx * dx + dz * dz < 18.0f * 18.0f) {
+            arrived = true;
+            SPDLOG_INFO("[EEE smoke] {} reached its walking waypoint at ({}, {}, {})", test->name, pos.x, pos.y, pos.z);
+            return;
+        }
+        ++movementFrames;
+        *magnitude = 35.0f;
+        *angle = Math_Atan2S(dz, dx) - Camera_GetInputDirYaw(GET_ACTIVE_CAM(play));
+        return;
+    }
 }
 
 extern "C" s32 EEE_TrailShouldPursue(Actor* actor, PlayState* play) {

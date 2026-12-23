@@ -155,7 +155,7 @@ jobs:
           test -s "eee-overlay/$p"
           cp "eee-overlay/$p" "$p"
         done
-        git apply --ignore-space-change eee-overlay/patches/iron-knuckle-no-switch.patch eee-overlay/patches/trail-extra-pursuit.patch eee-overlay/patches/share-randomizer-compatibility.patch eee-overlay/patches/local-smoke-startup.patch
+        git apply --ignore-space-change eee-overlay/patches/iron-knuckle-no-switch.patch eee-overlay/patches/trail-extra-pursuit.patch eee-overlay/patches/share-randomizer-compatibility.patch eee-overlay/patches/local-smoke-startup.patch eee-overlay/patches/local-smoke-walking.patch
         git status --short
     - name: Configure Developer Command Prompt
       uses: ilammy/msvc-dev-cmd@v1

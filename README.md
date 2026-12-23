@@ -42,5 +42,23 @@ extra actors initialize. Omitting `-Cases` runs the complete overworld list.
 `field-return` verifies that both extras spawn again on a fresh visit through
 Lake Hylia. Regional smoke cases can retry from a second native entrance
 if the first location has insufficient room for safe placement.
-Combat, frame-rate measurements, rewards, and dungeon progression require
-additional tests. Keep the copied saves, archives, and local logs off GitHub.
+`-Cases fire-lobby` checks that the standard Fire Temple lobby still spawns
+its extra Stalfos.
+
+For a new-game check, stage a separate installation with `-SkipSave` and run
+`Invoke-EEESmoke.ps1` with `-Cases fresh`. It creates a standard game in the
+empty slot 1 and checks that child Link reaches his house with EEE enabled.
+
+The spawn smoke runner does not drive combat or measure rendering performance.
+For dungeon checkpoints, use the log checker after the encounter to verify
+that the shutter or chest stayed blocked while either group was alive and
+released after both groups were defeated. The Fire Temple check also requires
+an unfinished room exit where the native group and the extra both returned
+during the same temple visit.
+
+```powershell
+& ./tools/Test-EEEDungeonLog.ps1 -Encounter fire-shutter -LogPath '<test-install>/logs/Ship of Harkinian.log'
+& ./tools/Test-EEEDungeonLog.ps1 -Encounter forest-chest -LogPath '<test-install>/logs/Ship of Harkinian.log'
+```
+
+Keep the copied saves, archives, and local logs off GitHub.
