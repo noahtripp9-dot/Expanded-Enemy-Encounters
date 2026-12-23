@@ -213,6 +213,14 @@ void Update() {
     if (atFireTemple && ResourceMgr_IsSceneMasterQuest(play->sceneNum)) {
         return;
     }
+    // The shutter encounter resets with its vanilla group when an unfinished room is left.
+    // The lobby tracks its own defeated Stalfos for the full dungeon visit.
+    if (atFireTemple && gateTrial.shutterIndex >= 0 && play->roomCtx.status == 0 &&
+        play->roomCtx.curRoom.num != FireTempleTorchSlugRoom &&
+        !Flags_GetClear(play, FireTempleTorchSlugRoom)) {
+        gateTrial = {};
+        SPDLOG_INFO("[EEE gate] Unfinished Fire Temple encounter reset on room exit");
+    }
     if (atFireTemple && play->roomCtx.curRoom.num != FireTempleEntranceRoom) {
         if (LINK_IS_ADULT && !IS_RANDO && gSaveContext.sceneSetupIndex < 4 &&
             play->transitionTrigger == TRANS_TRIGGER_OFF && play->transitionMode == TRANS_MODE_OFF &&
