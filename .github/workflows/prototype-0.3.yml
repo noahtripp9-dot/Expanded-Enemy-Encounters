@@ -119,9 +119,6 @@ jobs:
     needs: generate-soh-otr
     runs-on: windows-latest
     timeout-minutes: 60
-    env:
-      SCCACHE_ERROR_LOG: ${{ runner.temp }}/eee-sccache.log
-      SCCACHE_LOG: sccache::server=debug
     steps:
     - name: Install dependencies
       run: |
@@ -175,6 +172,11 @@ jobs:
       with:
         path: ${{ runner.temp }}/eee-vcpkg-cache
         key: eee-vcpkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', '**/automate-vcpkg.cmake') }}
+    - name: Configure compiler cache diagnostics
+      shell: pwsh
+      run: |
+        "SCCACHE_ERROR_LOG=$env:RUNNER_TEMP/eee-sccache.log" >> $env:GITHUB_ENV
+        "SCCACHE_LOG=sccache::server=debug" >> $env:GITHUB_ENV
     - name: Set up compiler cache
       uses: mozilla-actions/sccache-action@v0.0.9
       with:
