@@ -1,4 +1,6 @@
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <spdlog/spdlog.h>
 #include <libultraship/bridge.h>
 #include "functions.h"
@@ -15,6 +17,19 @@
 #include "ExpandedEnemyEncountersPolicy.h"
 
 extern "C" PlayState* gPlayState;
+extern "C" int EEE_RandomizerVariantCount();
+extern "C" bool EEE_ResolveRandomizerVariant(s16 actorId, s16 params, s16 scene, s8 room, s16* height);
+
+extern "C" s32 EEE_LocalSmokeMode() {
+    static const s32 mode = [] {
+        const char* value = std::getenv("EEE_LOCAL_SMOKE");
+        if (value != nullptr && std::strcmp(value, "field") == 0) {
+            return 1;
+        }
+        return value != nullptr && std::strcmp(value, "disabled") == 0 ? 2 : 0;
+    }();
+    return mode;
+}
 extern "C" void DoorShutter_WaitClear(DoorShutter* door, PlayState* play);
 namespace SohGui {
 extern std::shared_ptr<SohMenu> mSohMenu;
@@ -38,14 +53,17 @@ struct EnemyVariant {
     const char* name;
     s16 actor;
     s16 params;
-    float height;
+    s16 catalogParams;
 };
-constexpr EnemyVariant Stalfos{"Stalfos", ACTOR_EN_TEST, 2, 0.0f};
-constexpr EnemyVariant Wolfos{"Wolfos", ACTOR_EN_WF, -256, 0.0f};
-constexpr EnemyVariant RedTektite{"Red Tektite", ACTOR_EN_TITE, -1, 0.0f};
-constexpr EnemyVariant TorchSlug{"Torch Slug", ACTOR_EN_BW, 0, 0.0f};
-constexpr EnemyVariant Guay{"Guay", ACTOR_EN_CROW, 0, 75.0f};
+constexpr EnemyVariant Stalfos{"Stalfos", ACTOR_EN_TEST, 2, 2};
+constexpr EnemyVariant Wolfos{"Wolfos", ACTOR_EN_WF, -256, 0};
+constexpr EnemyVariant RedTektite{"Red Tektite", ACTOR_EN_TITE, -1, -1};
+constexpr EnemyVariant TorchSlug{"Torch Slug", ACTOR_EN_BW, 0, 0};
+constexpr EnemyVariant Guay{"Guay", ACTOR_EN_CROW, 0, 0};
+constexpr EnemyVariant Keese{"Keese", ACTOR_EN_FIREFLY, 2, 2};
+constexpr EnemyVariant DekuBaba{"Deku Baba", ACTOR_EN_DEKUBABA, 0, 0};
 constexpr int GuayCap = 2;
+constexpr int TrailCapPerSpecies = 2;
 
 struct EncounterSlot {
     const EnemyVariant* variant;
@@ -62,8 +80,11 @@ struct Encounter {
 constexpr Encounter Encounters[] = {
     {SCENE_HYRULE_FIELD, 0, EncounterKind::Overworld, {&Stalfos, EEE::MaxDensity}, {&Wolfos, EEE::MaxDensity}},
     {SCENE_LAKE_HYLIA, 0, EncounterKind::Overworld, {&Stalfos, 2}, {}},
-    {SCENE_DEATH_MOUNTAIN_TRAIL, 0, EncounterKind::Overworld, {&RedTektite, 2}, {&TorchSlug, 2}},
+    {SCENE_DEATH_MOUNTAIN_TRAIL, 0, EncounterKind::Overworld, {&RedTektite, TrailCapPerSpecies}, {&TorchSlug, TrailCapPerSpecies}},
     {SCENE_GERUDO_VALLEY, 0, EncounterKind::Overworld, {&Guay, GuayCap}, {}},
+    {SCENE_ZORAS_RIVER, 0, EncounterKind::Overworld, {&RedTektite, 2}, {&Guay, GuayCap}},
+    {SCENE_SACRED_FOREST_MEADOW, 0, EncounterKind::Overworld, {&DekuBaba, 2}, {&Wolfos, 2}},
+    {SCENE_DESERT_COLOSSUS, 0, EncounterKind::Overworld, {&Keese, 2}, {&RedTektite, 2}},
     {SCENE_FIRE_TEMPLE, 0, EncounterKind::DungeonLobby, {&Stalfos, 1}, {}},
     {SCENE_FIRE_TEMPLE, FireTempleTorchSlugRoom, EncounterKind::ClearShutter, {&Stalfos, 1}, {}},
     {SCENE_FOREST_TEMPLE, ForestChestRoom, EncounterKind::ClearChest, {&Stalfos, 1}, {}},
@@ -74,6 +95,7 @@ struct TrackedGuay {
     bool defeated = false;
 };
 TrackedGuay regionalGuays[GuayCap];
+Actor* trailExtras[2 * TrailCapPerSpecies]{};
 
 EEE::VisitBudget budget;
 
@@ -106,6 +128,9 @@ void ResetVisit() {
                      budget.Attempts());
     }
     budget.Reset();
+    for (auto& extra : trailExtras) {
+        extra = nullptr;
+    }
     ironKnuckleSpawned = false;
     ironKnuckle = nullptr;
     for (auto& guay : regionalGuays) {
@@ -188,7 +213,7 @@ bool FindFieldPosition(PlayState* play, const Vec3f& origin, EEE::SpawnSlot slot
     return false;
 }
 
-bool FindRegionalPosition(PlayState* play, const Vec3f& origin, const EnemyVariant& variant, int attempt, Vec3f& pos) {
+bool FindRegionalPosition(PlayState* play, const Vec3f& origin, float height, int attempt, Vec3f& pos) {
     constexpr float clearance[][2] = {{105, 0}, {-105, 0}, {0, 105}, {0, -105}};
     for (int offset = 0; offset < 8; ++offset) {
         if (!FindPosition(play, origin, attempt % 8 + offset, pos, 0.80f)) {
@@ -216,8 +241,8 @@ bool FindRegionalPosition(PlayState* play, const Vec3f& origin, const EnemyVaria
         if (!usable) {
             continue;
         }
-        pos.y += variant.height;
-        if (variant.height > 0.0f) {
+        pos.y += height;
+        if (height > 0.0f) {
             Vec3f air = pos;
             if (BgCheck_SphVsFirstPoly(&play->colCtx, &air, 40.0f)) {
                 continue;
@@ -521,7 +546,8 @@ void Update() {
         return;
     }
     const bool atField = play->sceneNum == SCENE_HYRULE_FIELD;
-    const bool regional = play->sceneNum == SCENE_DEATH_MOUNTAIN_TRAIL || play->sceneNum == SCENE_GERUDO_VALLEY;
+    const bool regional = encounter->kind == EncounterKind::Overworld && !atField &&
+                          play->sceneNum != SCENE_LAKE_HYLIA;
     const bool atFireTemple = encounter->kind == EncounterKind::DungeonLobby;
     const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
     const Actor* anchor = mounted ? player->rideActor : &player->actor;
@@ -537,9 +563,13 @@ void Update() {
     const auto trySpawn = [&](EEE::SpawnSlot slot, int attempt) {
         const auto& definition = slot == EEE::SpawnSlot::Primary ? encounter->primary : encounter->secondary;
         const EnemyVariant& variant = *definition.variant;
+        s16 spawnHeight;
+        if (!EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum, room, &spawnHeight)) {
+            return false;
+        }
         Vec3f pos{};
         const bool placed = atField ? FindFieldPosition(play, origin, slot, attempt, pos)
-                            : regional ? FindRegionalPosition(play, origin, variant, attempt, pos)
+                            : regional ? FindRegionalPosition(play, origin, spawnHeight, attempt, pos)
                                        : FindPosition(play, origin, attempt, pos);
         if (!placed) {
             return false;
@@ -559,6 +589,14 @@ void Update() {
         Actor* extra = Actor_Spawn(&play->actorCtx, play, variant.actor, pos.x, pos.y, pos.z, 0, 0, 0, variant.params);
         if (atFireTemple) {
             lobbyStalfos.actor = extra;
+        }
+        if (extra != nullptr && play->sceneNum == SCENE_DEATH_MOUNTAIN_TRAIL) {
+            for (auto& tracked : trailExtras) {
+                if (tracked == nullptr) {
+                    tracked = extra;
+                    break;
+                }
+            }
         }
         if (extra != nullptr && variant.actor == ACTOR_EN_CROW) {
             for (auto& guay : regionalGuays) {
@@ -591,6 +629,59 @@ void Update() {
     }
 }
 
+void UpdateLocalSmoke() {
+    const int mode = EEE_LocalSmokeMode();
+    if (mode == 0 || !GameInteractor::CanSpawnActor()) {
+        return;
+    }
+    PlayState* play = gPlayState;
+    static bool finished = false;
+    static bool requestedField = false;
+    static int stableFrames = 0;
+    if (finished || play == nullptr || play->roomCtx.status != 0 || play->csCtx.state != CS_STATE_IDLE ||
+        play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF) {
+        return;
+    }
+    if (play->sceneNum != SCENE_HYRULE_FIELD) {
+        if (!requestedField) {
+            requestedField = true;
+            play->nextEntranceIndex = ENTR_HYRULE_FIELD_WOODED_EXIT;
+            play->transitionType = TRANS_TYPE_FADE_BLACK;
+            play->transitionTrigger = TRANS_TRIGGER_START;
+        }
+        return;
+    }
+    ++stableFrames;
+    const int catalogSize = EEE_RandomizerVariantCount();
+    if (catalogSize != 59) {
+        finished = true;
+        SPDLOG_ERROR("[EEE smoke] FAIL catalog size {}", catalogSize);
+        return;
+    }
+    if (mode == 2 && stableFrames >= 240) {
+        finished = true;
+        if (budget.Spawned() == 0 && !ironKnuckleSpawned) {
+            SPDLOG_INFO("[EEE smoke] PASS disabled field: no extras");
+        } else {
+            SPDLOG_ERROR("[EEE smoke] FAIL disabled field spawned extras");
+        }
+    } else if (mode == 1 && budget.Spawned(EEE::SpawnSlot::Primary) == 1 &&
+               budget.Spawned(EEE::SpawnSlot::Secondary) == 1) {
+        bool stalfosReady = false;
+        bool wolfosReady = false;
+        for (const Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; actor; actor = actor->next) {
+            if (actor->init == nullptr && actor->update != nullptr) {
+                stalfosReady = stalfosReady || actor->id == ACTOR_EN_TEST;
+                wolfosReady = wolfosReady || actor->id == ACTOR_EN_WF;
+            }
+        }
+        if (stalfosReady && wolfosReady) {
+            finished = true;
+            SPDLOG_INFO("[EEE smoke] PASS field: catalog=59, Stalfos and Wolfos initialized");
+        }
+    }
+}
+
 void RegisterHooks() {
     COND_HOOK(OnEnemyDefeat, true, [](void* defeated) {
         for (auto& guay : regionalGuays) {
@@ -610,6 +701,11 @@ void RegisterHooks() {
         }
     });
     COND_HOOK(OnActorDestroy, true, [](void* destroyed) {
+        for (auto& extra : trailExtras) {
+            if (extra == destroyed) {
+                extra = nullptr;
+            }
+        }
         for (auto& guay : regionalGuays) {
             if (guay.actor == destroyed) {
                 guay = {};
@@ -631,6 +727,7 @@ void RegisterHooks() {
     COND_HOOK(OnSceneInit, true, [](int16_t) { ResetVisit(); });
     COND_HOOK(OnPlayDestroy, true, []() { ResetVisit(); });
     COND_HOOK(OnGameFrameUpdate, true, Update);
+    COND_HOOK(OnGameFrameUpdate, EEE_LocalSmokeMode() != 0, UpdateLocalSmoke);
 }
 
 void RegisterWidgets() {
@@ -655,4 +752,44 @@ void RegisterWidgets() {
 }
 static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);
+}
+
+extern "C" s32 EEE_TrailShouldPursue(Actor* actor, PlayState* play) {
+    if (play->sceneNum != SCENE_DEATH_MOUNTAIN_TRAIL || actor->xzDistToPlayer > 500.0f ||
+        std::fabs(actor->yDistToPlayer) > 75.0f || (actor->bgCheckFlags & 1) == 0 ||
+        play->roomCtx.status != 0 || play->transitionTrigger != TRANS_TRIGGER_OFF ||
+        play->transitionMode != TRANS_MODE_OFF || play->csCtx.state != CS_STATE_IDLE) {
+        return false;
+    }
+    bool tracked = false;
+    for (const auto* extra : trailExtras) {
+        tracked = tracked || extra == actor;
+    }
+    Player* player = GET_PLAYER(play);
+    if (!tracked || player == nullptr ||
+        (player->stateFlags1 & (PLAYER_STATE1_DEAD | PLAYER_STATE1_HANGING_OFF_LEDGE |
+                                PLAYER_STATE1_CLIMBING_LEDGE)) != 0) {
+        return false;
+    }
+
+    const Vec3f& start = actor->world.pos;
+    const Vec3f& target = player->actor.world.pos;
+    Vec3f from{start.x, start.y + 45.0f, start.z};
+    Vec3f to{target.x, target.y + 45.0f, target.z};
+    Vec3f hit{};
+    CollisionPoly* poly = nullptr;
+    if (BgCheck_AnyLineTest2(&play->colCtx, &from, &to, &hit, &poly, true, true, true, false)) {
+        return false;
+    }
+    for (int sample = 1; sample <= 4; ++sample) {
+        const float fraction = sample / 4.0f;
+        const float x = start.x + (target.x - start.x) * fraction;
+        const float z = start.z + (target.z - start.z) * fraction;
+        const float referenceY = start.y + (target.y - start.y) * fraction;
+        float y;
+        if (!GroundAt(play, x, z, referenceY, y) || std::fabs(y - referenceY) > 24.0f) {
+            return false;
+        }
+    }
+    return true;
 }

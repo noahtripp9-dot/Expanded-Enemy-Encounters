@@ -1,0 +1,70 @@
+diff --git a/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp b/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp
+--- a/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp
++++ b/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp
+@@ -275,5 +275,34 @@
+ }
+ 
+-static std::vector<EnemyEntry> selectedEnemyList;
++// Shared by the replacement and additive modes without enabling replacement hooks.
++static s16 EnemySpawnHeight(s16 actorId, s16 params) {
++    switch (actorId) {
++        case ACTOR_EN_VALI: return 300;
++        case ACTOR_EN_PEEHAT: return params == 1 ? 100 : 0;
++        case ACTOR_EN_ST: return 200;
++        case ACTOR_EN_FIREFLY:
++        case ACTOR_EN_BILI:
++        case ACTOR_EN_BB:
++        case ACTOR_EN_CLEAR_TAG:
++        case ACTOR_EN_CROW: return 75;
++        default: return 0;
++    }
++}
++
++extern "C" int EEE_RandomizerVariantCount() {
++    return ARRAY_COUNT(randomizedEnemySpawnTable);
++}
++
++extern "C" bool EEE_ResolveRandomizerVariant(s16 actorId, s16 params, s16 scene, s8 room, s16* height) {
++    for (const auto& entry : randomizedEnemySpawnTable) {
++        if (entry.id == actorId && entry.params == params && IsEnemyAllowedToSpawn(scene, room, entry)) {
++            *height = EnemySpawnHeight(actorId, params);
++            return true;
++        }
++    }
++    return false;
++}
++
++static std::vector<EnemyEntry> selectedEnemyList;
+ 
+ void GetSelectedEnemies() {
+@@ -465,30 +494,5 @@
+         *rotX = 0;
+ 
+-        switch (*actorId) {
+-            // When spawning big jellyfish, spawn it up high.
+-            case ACTOR_EN_VALI:
+-                *posY = *posY + 300;
+-                break;
+-            // Spawn Peahat off the ground, otherwise it kills itself by colliding with the ground.
+-            case ACTOR_EN_PEEHAT:
+-                if (*params == 1) {
+-                    *posY = *posY + 100;
+-                }
+-                break;
+-            // Spawn Skulltulas off the ground.
+-            case ACTOR_EN_ST:
+-                *posY = *posY + 200;
+-                break;
+-            // Spawn flying enemies off the ground.
+-            case ACTOR_EN_FIREFLY:
+-            case ACTOR_EN_BILI:
+-            case ACTOR_EN_BB:
+-            case ACTOR_EN_CLEAR_TAG:
+-            case ACTOR_EN_CROW:
+-                *posY = *posY + 75;
+-                break;
+-            default:
+-                break;
+-        }
++        *posY += EnemySpawnHeight(*actorId, *params);
+     }

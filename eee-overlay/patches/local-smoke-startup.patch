@@ -1,0 +1,48 @@
+diff --git a/soh/src/overlays/gamestates/ovl_title/z_title.c b/soh/src/overlays/gamestates/ovl_title/z_title.c
+--- a/soh/src/overlays/gamestates/ovl_title/z_title.c
++++ b/soh/src/overlays/gamestates/ovl_title/z_title.c
+@@ -5,5 +5,7 @@
+  */
+ 
+-#include "global.h"
++#include "global.h"
++
++extern s32 EEE_LocalSmokeMode(void);
+ #include "alloca.h"
+ #include "textures/nintendo_rogo_static/nintendo_rogo_static.h"
+@@ -139,5 +141,9 @@
+         gSaveContext.gameMode = GAMEMODE_TITLE_SCREEN;
+         this->state.running = false;
+-        SET_NEXT_GAMESTATE(&this->state, Opening_Init, OpeningContext);
++        if (EEE_LocalSmokeMode() != 0) {
++            SET_NEXT_GAMESTATE(&this->state, FileChoose_Init, FileChooseContext);
++        } else {
++            SET_NEXT_GAMESTATE(&this->state, Opening_Init, OpeningContext);
++        }
+     }
+ 
+diff --git a/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c b/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
+--- a/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
++++ b/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
+@@ -1,5 +1,7 @@
+ ﻿#include "file_choose.h"
+ 
+-#include <string.h>
++#include <string.h>
++
++extern s32 EEE_LocalSmokeMode(void);
+ #include <stdio.h>
+ 
+@@ -2721,5 +2723,11 @@
+     Color_RGB8 helpTextColor = { 100, 255, 255 };
+ 
+-    GameInteractor_ExecuteOnFileChooseMain(thisx);
++    if (EEE_LocalSmokeMode() != 0 && Save_GetSaveMetaInfo(0)->valid &&
++        !CVarGetInteger(CVAR_DEVELOPER_TOOLS("DebugEnabled"), 0)) {
++        this->buttonIndex = FS_BTN_SELECT_FILE_1;
++        FileChoose_LoadGame(thisx);
++        return;
++    }
++    GameInteractor_ExecuteOnFileChooseMain(thisx);
+ 
+     if (CVarGetInteger(CVAR_COSMETIC("Title.FileChoose.Changed"), 0)) {

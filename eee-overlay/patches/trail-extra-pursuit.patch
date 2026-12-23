@@ -1,0 +1,50 @@
+diff --git a/soh/src/overlays/actors/ovl_En_Tite/z_en_tite.c b/soh/src/overlays/actors/ovl_En_Tite/z_en_tite.c
+--- a/soh/src/overlays/actors/ovl_En_Tite/z_en_tite.c
++++ b/soh/src/overlays/actors/ovl_En_Tite/z_en_tite.c
+@@ -5,5 +5,7 @@
+  */
+ 
+-#include "z_en_tite.h"
++#include "z_en_tite.h"
++
++extern s32 EEE_TrailShouldPursue(Actor* actor, PlayState* play);
+ #include "overlays/actors/ovl_En_Encount1/z_en_encount1.h"
+ #include "overlays/effects/ovl_Effect_Ss_Dead_Sound/z_eff_ss_dead_sound.h"
+@@ -251,5 +253,6 @@
+     if (this->vIdleTimer > 0) {
+         this->vIdleTimer--;
+-    } else if ((this->actor.xzDistToPlayer < 300.0f) && (this->actor.yDistToPlayer <= 80.0f)) {
++    } else if (((this->actor.xzDistToPlayer < 300.0f) && (this->actor.yDistToPlayer <= 80.0f)) ||
++               EEE_TrailShouldPursue(&this->actor, play)) {
+         EnTite_SetupTurnTowardPlayer(this);
+     }
+diff --git a/soh/src/overlays/actors/ovl_En_Bw/z_en_bw.c b/soh/src/overlays/actors/ovl_En_Bw/z_en_bw.c
+--- a/soh/src/overlays/actors/ovl_En_Bw/z_en_bw.c
++++ b/soh/src/overlays/actors/ovl_En_Bw/z_en_bw.c
+@@ -5,5 +5,7 @@
+  */
+ 
+-#include "z_en_bw.h"
++#include "z_en_bw.h"
++
++extern s32 EEE_TrailShouldPursue(Actor* actor, PlayState* play);
+ #include "objects/gameplay_keep/gameplay_keep.h"
+ #include "objects/object_bw/object_bw.h"
+@@ -338,6 +340,7 @@
+         case 3:
+             Math_SmoothStepToF(&this->unk_248, 0.6f, 1.0f, 0.05f, 0.0f);
+-            if ((this->unk_224 == 0) && (this->actor.xzDistToPlayer < 200.0f) &&
+-                (ABS(this->actor.yDistToPlayer) < 50.0f) && Actor_IsFacingPlayer(&this->actor, 0x1C70)) {
++            if (((this->unk_224 == 0) && (this->actor.xzDistToPlayer < 200.0f) &&
++                 (ABS(this->actor.yDistToPlayer) < 50.0f) && Actor_IsFacingPlayer(&this->actor, 0x1C70)) ||
++                EEE_TrailShouldPursue(&this->actor, play)) {
+                 func_809CF72C(this);
+             } else {
+@@ -360,5 +363,6 @@
+                                    this->actor.speedXZ * 1000.0f, 0);
+             }
+-            if ((this->unk_224 == 0) || (ABS(this->actor.yDistToPlayer) > 60.0f) ||
++            if (((this->unk_224 == 0 || ABS(this->actor.yDistToPlayer) > 60.0f) &&
++                 !EEE_TrailShouldPursue(&this->actor, play)) ||
+                 (player2->stateFlags1 & (PLAYER_STATE1_HANGING_OFF_LEDGE | PLAYER_STATE1_CLIMBING_LEDGE))) {
+                 this->unk_221 = 3;
