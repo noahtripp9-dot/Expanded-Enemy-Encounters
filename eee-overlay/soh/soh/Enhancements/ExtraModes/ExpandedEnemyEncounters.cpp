@@ -18,6 +18,8 @@ extern std::shared_ptr<SohMenu> mSohMenu;
 namespace {
 constexpr char StalfosSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.PrototypeCount");
 constexpr char WolfosSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.WolfosCount");
+constexpr char LakeSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.LakeStalfosCount");
+constexpr int LakeMaxStalfos = 2;
 EEE::VisitBudget budget;
 
 void ResetVisit() {
@@ -83,15 +85,23 @@ bool FindPosition(PlayState* play, const Vec3f& origin, int attempt, Vec3f& pos)
 }
 
 void Update() {
-    const int stalfos = CVarGetInteger(StalfosSetting, 0);
-    const int wolfos = CVarGetInteger(WolfosSetting, 0);
-    if ((stalfos <= 0 && wolfos <= 0) || !GameInteractor::CanSpawnActor()) {
+    if (!GameInteractor::CanSpawnActor()) {
         return;
     }
     PlayState* play = gPlayState;
+    const bool atLake = play->sceneNum == SCENE_LAKE_HYLIA;
+    if (!atLake && play->sceneNum != SCENE_HYRULE_FIELD) {
+        return;
+    }
+    const int requested = CVarGetInteger(atLake ? LakeSetting : StalfosSetting, 0);
+    const int stalfos = atLake && requested > LakeMaxStalfos ? LakeMaxStalfos : requested;
+    const int wolfos = atLake ? 0 : CVarGetInteger(WolfosSetting, 0);
+    if (stalfos <= 0 && wolfos <= 0) {
+        return;
+    }
     Player* player = GET_PLAYER(play);
     // Prototype-only scope: no child, dungeon, cutscene, randomized file or scene transition.
-    if (play->sceneNum != SCENE_HYRULE_FIELD || play->roomCtx.curRoom.num != 0 || play->roomCtx.status != 0 ||
+    if (play->roomCtx.curRoom.num != 0 || play->roomCtx.status != 0 ||
         !LINK_IS_ADULT || IS_RANDO || gSaveContext.sceneSetupIndex >= 4 ||
         play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF ||
         play->csCtx.state != CS_STATE_IDLE || (player->actor.bgCheckFlags & 1) == 0 ||
@@ -100,6 +110,13 @@ void Update() {
         CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemySizes"), 0) ||
         Flags_GetClear(play, 0)) {
         return;
+    }
+    if (atLake) {
+        const Vec3f& origin = player->actor.world.pos;
+        float groundY;
+        if (!GroundAt(play, origin.x, origin.z, origin.y, groundY)) {
+            return;
+        }
     }
     // The pinned actor total is only an 8-bit field; sum the category lengths instead.
     int total = 0;
@@ -121,6 +138,9 @@ void Update() {
         Actor* extra = Actor_Spawn(&play->actorCtx, play, actorId, pos.x, pos.y, pos.z, 0, 0, 0, params);
         if (extra != nullptr) {
             osSyncPrintf("[EEE] Spawned %s on attempt %d\n", isWolfos ? "Wolfos" : "Stalfos", attempt + 1);
+        }
+        if (atLake && extra == nullptr) {
+            osSyncPrintf("[EEE] Lake Hylia actor spawn rejected on attempt %d\n", attempt + 1);
         }
         return extra != nullptr;
     });
@@ -146,6 +166,11 @@ void RegisterWidgets() {
                      .Format("%d extra Wolfos")
                      .Tooltip("Adult Hyrule Field only. Use both sliders for mixed encounters. Use a separate "
                               "test save."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Lake Hylia Stalfos", WIDGET_CVAR_SLIDER_INT)
+        .CVar(LakeSetting)
+        .Options(UIWidgets::IntSliderOptions().Min(0).Max(LakeMaxStalfos).DefaultValue(0)
+                     .Format("%d extra Stalfos")
+                     .Tooltip("Adult Lake Hylia only. Stay on dry, open ground while the encounter spawns."));
 }
 static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);
