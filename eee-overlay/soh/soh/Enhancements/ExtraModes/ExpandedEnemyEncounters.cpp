@@ -23,6 +23,7 @@ extern "C" bool EEE_ResolveRandomizerVariant(s16 actorId, s16 params, s16 scene,
 extern "C" s32 EEE_LocalSmokeMode() {
     static const s32 mode = [] {
         const char* value = std::getenv("EEE_LOCAL_SMOKE");
+        if (value != nullptr) { SPDLOG_INFO("[EEE smoke] Launch mode {}", value); }
         if (value != nullptr && std::strcmp(value, "field") == 0) {
             return 1;
         }

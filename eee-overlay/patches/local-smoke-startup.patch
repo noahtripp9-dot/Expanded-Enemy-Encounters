@@ -1,6 +1,6 @@
-diff --git a/soh/src/overlays/gamestates/ovl_title/z_title.c b/soh/src/overlays/gamestates/ovl_title/z_title.c
---- a/soh/src/overlays/gamestates/ovl_title/z_title.c
-+++ b/soh/src/overlays/gamestates/ovl_title/z_title.c
+diff --git a/soh/src/overlays/gamestates/ovl_opening/z_opening.c b/soh/src/overlays/gamestates/ovl_opening/z_opening.c
+--- a/soh/src/overlays/gamestates/ovl_opening/z_opening.c
++++ b/soh/src/overlays/gamestates/ovl_opening/z_opening.c
 @@ -5,5 +5,7 @@
   */
  
@@ -8,19 +8,20 @@ diff --git a/soh/src/overlays/gamestates/ovl_title/z_title.c b/soh/src/overlays/
 +#include "global.h"
 +
 +extern s32 EEE_LocalSmokeMode(void);
- #include "alloca.h"
- #include "textures/nintendo_rogo_static/nintendo_rogo_static.h"
-@@ -139,5 +141,9 @@
-         gSaveContext.gameMode = GAMEMODE_TITLE_SCREEN;
-         this->state.running = false;
--        SET_NEXT_GAMESTATE(&this->state, Opening_Init, OpeningContext);
-+        if (EEE_LocalSmokeMode() != 0) {
-+            SET_NEXT_GAMESTATE(&this->state, FileChoose_Init, FileChooseContext);
-+        } else {
-+            SET_NEXT_GAMESTATE(&this->state, Opening_Init, OpeningContext);
-+        }
-     }
  
+ void Sram_InitDebugSave(void);
+@@ -9,5 +11,10 @@
+ void Sram_InitDebugSave(void);
+ 
+-void Opening_SetupTitleScreen(OpeningContext* this) {
++void Opening_SetupTitleScreen(OpeningContext* this) {
++    if (EEE_LocalSmokeMode() != 0) {
++        this->state.running = false;
++        SET_NEXT_GAMESTATE(&this->state, FileChoose_Init, FileChooseContext);
++        return;
++    }
+     gSaveContext.gameMode = GAMEMODE_TITLE_SCREEN;
+     this->state.running = false;
 diff --git a/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c b/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
 --- a/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
 +++ b/soh/src/overlays/gamestates/ovl_file_choose/z_file_choose.c
