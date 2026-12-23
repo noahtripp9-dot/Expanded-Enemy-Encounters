@@ -19,3 +19,25 @@ pwsh -File tools/Use-EEECheckpoint.ps1 -Action Restore -TestInstall <test-instal
 Restore the same checkpoint between attempts. Use an empty file slot in the test
 installation for fresh-game checks. Game startup and normal saves do not use the
 checkpoint scripts.
+
+## Automated Windows smoke tests
+
+Build the Windows package with GitHub Actions and stage it in a separate test
+installation using `tools/Stage-EEEPlaytest.ps1`. It copies the local game's
+resource archive, controls, saves, and any `.eee-checkpoints` folder from the
+previous test installation. The smoke runner needs a normal adult save in
+slot 1 and a staged checkpoint folder. Run it with PowerShell 7.4 or newer
+while the test install is closed.
+
+```powershell
+& ./tools/Invoke-EEESmoke.ps1 -TestInstall '<test-install>' -Cases disabled,field
+```
+
+The runner launches the staged executable, loads slot 1, and uses ordinary
+scene transitions. It restores the staged configuration and records each case
+in a local `.eee-smoke-*` folder with a JSON report and the game logs.
+`disabled` checks that no EEE enemies spawn. `field`, `field-max`, `lake`,
+`trail`, `valley`, `river`, `meadow`, and `colossus` check that the expected
+extra actors initialize. Omitting `-Cases` runs the complete overworld list.
+Combat, frame-rate measurements, rewards, and dungeon progression require
+additional tests. Keep the copied saves, archives, and local logs off GitHub.

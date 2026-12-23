@@ -38,7 +38,16 @@ try {
         if ($settings.CVars.Contains('gDeveloperTools')) { $settings.CVars.gDeveloperTools.DebugEnabled = 0 }
         $settings | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $config -Encoding utf8NoBOM
         if (Test-Path -LiteralPath $log) {
-            Move-Item -LiteralPath $log -Destination (Join-Path $reportPath ("prior-$case.log"))
+            $priorLog = Join-Path $reportPath "prior-$case.log"
+            for ($attempt = 0; ; $attempt++) {
+                try {
+                    Move-Item -LiteralPath $log -Destination $priorLog
+                    break
+                } catch [IO.IOException] {
+                    if ($attempt -ge 9) { throw }
+                    Start-Sleep -Milliseconds 250
+                }
+            }
         }
 
         $process = $null
@@ -66,9 +75,18 @@ try {
                 Start-Sleep -Milliseconds 500
             }
         } finally {
-            if ($process -and -not $process.HasExited) {
-                $null = $process.CloseMainWindow()
-                if (-not $process.WaitForExit(5000)) { Stop-Process -Id $process.Id }
+            if ($process) {
+                try {
+                    if (-not $process.HasExited) {
+                        $null = $process.CloseMainWindow()
+                        if (-not $process.WaitForExit(5000)) {
+                            $process.Kill()
+                            if (-not $process.WaitForExit(5000)) { throw "The staged game did not exit." }
+                        }
+                    }
+                } finally {
+                    $process.Dispose()
+                }
             }
             if (Test-Path -LiteralPath $log) {
                 Copy-Item -LiteralPath $log -Destination (Join-Path $reportPath "$case.log")

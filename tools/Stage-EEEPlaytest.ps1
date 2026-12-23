@@ -26,7 +26,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $install 'soh.o2r') -PathType Leaf))
     throw "The new package lacks soh.o2r. Inspect $stage"
 }
 
-$carryForward = @('shipofharkinian.json', 'imgui.ini', 'oot.o2r', 'oot-mq.o2r')
+$carryForward = @('shipofharkinian.json', 'imgui.ini', 'oot.o2r', 'oot-mq.o2r', '.eee-checkpoints')
 if (-not $SkipSave) { $carryForward += 'Save' }
 foreach ($name in $carryForward) {
     $item = Join-Path $previous $name
