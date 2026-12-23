@@ -1,4 +1,4 @@
-name: EEE Development - Prototype 0.4 Windows
+name: EEE Development - Fire Temple Gate Diagnostics
 on:
   workflow_dispatch:
   push:
@@ -256,7 +256,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: eee-prototype-04-cache-stats
+        name: eee-fire-temple-gate-cache-stats
         path: |
           cache-stats.json
           cache-write-diagnostics.json
@@ -273,7 +273,7 @@ jobs:
     - name: Upload build
       uses: actions/upload-artifact@v7
       with:
-        name: soh-windows-eee-prototype-04
+        name: soh-windows-eee-fire-temple-gate
         path: soh-windows
         retention-days: 7
         overwrite: true

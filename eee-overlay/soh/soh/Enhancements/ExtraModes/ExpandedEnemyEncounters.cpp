@@ -1,4 +1,5 @@
 #include <cmath>
+#include <spdlog/spdlog.h>
 #include <libultraship/bridge.h>
 #include "functions.h"
 #include "macros.h"
@@ -9,9 +10,11 @@
 #include "soh/ShipInit.hpp"
 #include "soh/SohGui/MenuTypes.h"
 #include "soh/SohGui/SohMenu.h"
+#include "src/overlays/actors/ovl_Door_Shutter/z_door_shutter.h"
 #include "ExpandedEnemyEncountersPolicy.h"
 
 extern "C" PlayState* gPlayState;
+extern "C" void DoorShutter_WaitClear(DoorShutter* door, PlayState* play);
 namespace SohGui {
 extern std::shared_ptr<SohMenu> mSohMenu;
 }
@@ -23,7 +26,17 @@ constexpr char LakeSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.LakeSta
 constexpr int LakeMaxStalfos = 2;
 constexpr char FireTempleSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FireTempleEntranceStalfos");
 constexpr int FireTempleEntranceRoom = 0;
+constexpr char FireTempleGateSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FireTempleGateTest");
 EEE::VisitBudget budget;
+
+struct GateTrial {
+    EEE::VisitBudget budget;
+    int room = -1;
+    int shutterIndex = -1;
+    Actor* extra = nullptr;
+    int previousState = -1;
+};
+GateTrial gateTrial;
 
 void ResetVisit() {
     if (budget.Attempts() != 0) {
@@ -31,6 +44,7 @@ void ResetVisit() {
                      budget.Attempts());
     }
     budget.Reset();
+    gateTrial = {};
 }
 
 bool GroundAt(PlayState* play, float x, float z, float referenceY, float& result) {
@@ -47,12 +61,12 @@ bool GroundAt(PlayState* play, float x, float z, float referenceY, float& result
     return !WaterBox_GetSurface1(play, &play->colCtx, x, z, &surface, &water) || surface < result;
 }
 
-bool FindPosition(PlayState* play, const Vec3f& origin, int attempt, Vec3f& pos) {
+bool FindPosition(PlayState* play, const Vec3f& origin, int attempt, Vec3f& pos, float radiusScale = 1.0f) {
     // Deterministic fan of candidate positions, independent of the game's RNG.
     constexpr float offsets[][2] = {{320, 0}, {226, 226}, {0, 320}, {-226, 226},
                                     {-320, 0}, {-226, -226}, {0, -320}, {226, -226}};
     const auto& offset = offsets[attempt % 8];
-    pos = {origin.x + offset[0], origin.y, origin.z + offset[1]};
+    pos = {origin.x + offset[0] * radiusScale, origin.y, origin.z + offset[1] * radiusScale};
     if (!GroundAt(play, pos.x, pos.z, origin.y, pos.y)) {
         return false;
     }
@@ -87,6 +101,102 @@ bool FindPosition(PlayState* play, const Vec3f& origin, int attempt, Vec3f& pos)
     return true;
 }
 
+DoorShutter* FindClearShutter(PlayState* play, int shutterIndex) {
+    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_DOOR].head; actor; actor = actor->next) {
+        if (actor->id != ACTOR_DOOR_SHUTTER || actor->room != play->roomCtx.curRoom.num ||
+            actor->init != nullptr || actor->update == nullptr) {
+            continue;
+        }
+        auto* door = reinterpret_cast<DoorShutter*>(actor);
+        const int index = static_cast<u16>(actor->params) >> 10;
+        if (shutterIndex < 0 ? door->actionFunc == DoorShutter_WaitClear : index == shutterIndex) {
+            return door;
+        }
+    }
+    return nullptr;
+}
+
+void UpdateGateTrial(PlayState* play) {
+    const int room = play->roomCtx.curRoom.num;
+    if (room <= 0 || (gateTrial.room >= 0 && gateTrial.room != room) || play->roomCtx.status != 0) {
+        return;
+    }
+
+    const bool armed = CVarGetInteger(FireTempleGateSetting, 0) != 0;
+    const bool clear = Flags_GetClear(play, room);
+    const bool tempClear = Flags_GetTempClear(play, room);
+    int nativeCount = 0;
+    bool onlySlugs = true;
+    bool extraAlive = false;
+    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; actor; actor = actor->next) {
+        if (actor->room != room || actor->update == nullptr) {
+            continue;
+        }
+        if (actor == gateTrial.extra && actor->id == ACTOR_EN_TEST) {
+            extraAlive = true;
+            continue;
+        }
+        ++nativeCount;
+        onlySlugs = onlySlugs && actor->id == ACTOR_EN_BW;
+    }
+
+    if (!extraAlive) {
+        gateTrial.extra = nullptr;
+    }
+    if (gateTrial.room < 0) {
+        if (!armed || clear || tempClear || nativeCount == 0 || !onlySlugs) {
+            return;
+        }
+        const auto* waiting = FindClearShutter(play, -1);
+        if (waiting == nullptr) {
+            return;
+        }
+        gateTrial.room = room;
+        gateTrial.shutterIndex = static_cast<u16>(waiting->dyna.actor.params) >> 10;
+        SPDLOG_INFO("[EEE gate] Trial started in Fire Temple room {}", room);
+    }
+
+    const auto* door = FindClearShutter(play, gateTrial.shutterIndex);
+    const int shutter = door == nullptr ? -1 : (door->barsClosedAmount > 0.0f ? 1 : 0);
+    const int state = nativeCount * 32 + (extraAlive ? 16 : 0) + (tempClear ? 8 : 0) + (clear ? 4 : 0) + shutter + 1;
+    if (state != gateTrial.previousState) {
+        gateTrial.previousState = state;
+        SPDLOG_INFO("[EEE gate] room={} native={} extra={} temp_clear={} permanent_clear={} shutter={}",
+                    room, nativeCount, extraAlive, tempClear, clear,
+                    shutter < 0 ? "unobserved" : (shutter ? "barred" : "unbarred"));
+    }
+
+    Player* player = GET_PLAYER(play);
+    if (!armed || clear || tempClear || nativeCount == 0 ||
+        play->csCtx.state != CS_STATE_IDLE || (player->actor.bgCheckFlags & 1) == 0 ||
+        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0) {
+        return;
+    }
+    int totalActors = 0;
+    for (int category = 0; category < ACTORCAT_MAX; ++category) {
+        totalActors += play->actorCtx.actorLists[category].length;
+    }
+    if (totalActors >= 180 || play->actorCtx.actorLists[ACTORCAT_ENEMY].length >= 16) {
+        return;
+    }
+    gateTrial.budget.Tick(1, 0, true, [&](EEE::Enemy, int attempt) {
+        Vec3f pos{};
+        if (!FindPosition(play, player->actor.world.pos, attempt, pos, 0.66f)) {
+            if (gateTrial.budget.Attempts() == EEE::VisitBudget::MaxAttempts) {
+                SPDLOG_WARN("[EEE gate] Placement attempts exhausted in room {}", room);
+            }
+            return false;
+        }
+        gateTrial.extra = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_TEST, pos.x, pos.y, pos.z, 0, 0, 0, 2);
+        if (gateTrial.extra != nullptr) {
+            SPDLOG_INFO("[EEE gate] Extra Stalfos spawned in room {}", room);
+        } else {
+            SPDLOG_WARN("[EEE gate] Actor spawn declined in room {} (attempt {})", room, attempt + 1);
+        }
+        return gateTrial.extra != nullptr;
+    });
+}
+
 void Update() {
     if (!GameInteractor::CanSpawnActor()) {
         return;
@@ -97,8 +207,16 @@ void Update() {
     if (!atLake && !atFireTemple && play->sceneNum != SCENE_HYRULE_FIELD) {
         return;
     }
-    if (atFireTemple && (play->roomCtx.curRoom.num != FireTempleEntranceRoom ||
-                         ResourceMgr_IsSceneMasterQuest(play->sceneNum))) {
+    if (atFireTemple && ResourceMgr_IsSceneMasterQuest(play->sceneNum)) {
+        return;
+    }
+    if (atFireTemple && play->roomCtx.curRoom.num != FireTempleEntranceRoom) {
+        if (LINK_IS_ADULT && !IS_RANDO && gSaveContext.sceneSetupIndex < 4 &&
+            play->transitionTrigger == TRANS_TRIGGER_OFF && play->transitionMode == TRANS_MODE_OFF &&
+            !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) &&
+            !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemySizes"), 0)) {
+            UpdateGateTrial(play);
+        }
         return;
     }
     const char* setting = atFireTemple ? FireTempleSetting : (atLake ? LakeSetting : StalfosSetting);
@@ -200,6 +318,12 @@ void RegisterWidgets() {
                      .Format("%d extra Stalfos")
                      .Tooltip("Standard Fire Temple entrance lobby only. Stand on a broad, flat landing. "
                               "At most one extra per dungeon visit."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Fire Temple Door Test", WIDGET_CVAR_SLIDER_INT)
+        .CVar(FireTempleGateSetting)
+        .Options(UIWidgets::IntSliderOptions().Min(0).Max(1).DefaultValue(0)
+                     .Format("%d")
+                     .Tooltip("Use a disposable save. Enable before entering an uncleared Torch Slug room "
+                              "with a barred clear shutter. Logs the trial and adds one Stalfos."));
 }
 static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);
