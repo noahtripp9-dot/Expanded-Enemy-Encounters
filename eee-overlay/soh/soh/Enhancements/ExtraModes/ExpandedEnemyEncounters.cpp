@@ -365,9 +365,11 @@ void CaptureExit(PlayState* play) {
         }
     }
     if (!preserveTransition) return;
+    int followers = 0;
     for (auto& member : fieldVisit.members) {
         if (member.scene == play->sceneNum && member.alerted && Mobile(member) &&
             !member.commander && !member.defeated && member.savedHealth > 0) {
+            ++followers;
             member.scene = pendingScene;
             member.transferring = true;
             member.attempts = 0;
@@ -377,7 +379,8 @@ void CaptureExit(PlayState* play) {
         member.spawned = false;
         if (!member.defeated) member.retired = false;
     }
-    SPDLOG_INFO("[EEE pursuit] Exit {} to {} retained encounter records", play->sceneNum, pendingScene);
+    preserveTransition = followers > 0;
+    SPDLOG_INFO("[EEE pursuit] Exit {} to {} retained {} followers", play->sceneNum, pendingScene, followers);
 }
 
 void EnterScene(int scene);

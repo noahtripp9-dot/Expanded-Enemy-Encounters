@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   group: eee-prototype-03
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   generate-soh-otr:
     runs-on: ubuntu-22.04
