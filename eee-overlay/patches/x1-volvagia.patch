@@ -1,0 +1,319 @@
+diff --git a/soh/src/overlays/actors/ovl_Boss_Fd/z_boss_fd.c b/soh/src/overlays/actors/ovl_Boss_Fd/z_boss_fd.c
+--- a/soh/src/overlays/actors/ovl_Boss_Fd/z_boss_fd.c
++++ b/soh/src/overlays/actors/ovl_Boss_Fd/z_boss_fd.c
+@@ -1444,5 +1444,6 @@
+     Vec3f diff;
+     s16 i1;
+     s16 i2;
++    const f32 floorY = this->actor.params == 0x5841 ? this->actor.home.pos.y : 100.0f;
+ 
+     for (i1 = 0; i1 < 180; i1++, effect++) {
+@@ -1471,5 +1472,5 @@
+                 effect->vFdFxRotX += 0.55f;
+                 effect->vFdFxRotY += 0.1f;
+-                if (effect->pos.y <= 100.0f) {
++                if (effect->pos.y <= floorY) {
+                     effect->type = 0;
+                 }
+@@ -1500,5 +1501,5 @@
+                         effect->vFdFxScaleMod += 0.08f;
+                     }
+-                    if ((effect->pos.y <= (effect->vFdFxYStop + 130.0f)) || (effect->timer1 >= 10)) {
++                    if ((effect->pos.y <= (effect->vFdFxYStop + floorY + 30.0f)) || (effect->timer1 >= 10)) {
+                         effect->accel.y = 5.0f;
+                         effect->timer2++;
+diff --git a/soh/src/overlays/actors/ovl_Boss_Fd2/z_boss_fd2.c b/soh/src/overlays/actors/ovl_Boss_Fd2/z_boss_fd2.c
+--- a/soh/src/overlays/actors/ovl_Boss_Fd2/z_boss_fd2.c
++++ b/soh/src/overlays/actors/ovl_Boss_Fd2/z_boss_fd2.c
+@@ -11,5 +11,6 @@
+ #include "vt.h"
+ #include "soh/frame_interpolation.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
++#include <string.h>
+ 
+ #define FLAGS                                                                                 \
+@@ -49,5 +50,32 @@
+ void BossFd2_Damaged(BossFd2* this, PlayState* play);
+ void BossFd2_Death(BossFd2* this, PlayState* play);
+ void BossFd2_Wait(BossFd2* this, PlayState* play);
++
++// X1 owns one ground form per Field visit. No live flying parent, arena actor,
++// camera script, boss-defeat event or dungeon reward. Only use the parent's data
++// layout for the existing damage, mane, particle and fire routines.
++static BossFd sFieldDragon;
++extern void BossFd_UpdateEffects(BossFd* this, PlayState* play);
++extern void BossFd_DrawEffects(BossFdEffect* effect, PlayState* play);
++extern void EEE_DragonEvent(Actor* actor, const char* event, int hp);
++void BossFd2_SetupVulnerable(BossFd2* this, PlayState* play);
++
++static s32 IsFieldDragon(BossFd2* this) {
++    return this->actor.params == 0x5841;
++}
++
++static BossFd* DragonState(BossFd2* this) {
++    return IsFieldDragon(this) ? &sFieldDragon : (BossFd*)this->actor.parent;
++}
++
++static void FieldDragonReady(BossFd2* this, PlayState* play) {
++    sFieldDragon.faceExposed = false;
++    this->actor.world.pos.y = this->actor.home.pos.y + 50.0f;
++    this->work[FD2_INVINC_TIMER] = 0;
++    this->collider.elements[0].info.bumperFlags &= ~BUMP_HIT;
++    BossFd2_SetupIdle(this, play);
++    this->timers[0] = 45;
++}
++
+ 
+ const ActorInit Boss_Fd2_InitVars = {
+@@ -188,11 +216,26 @@
+     ActorShape_Init(&this->actor.shape, -580.0f / this->actor.scale.y, NULL, 0.0f);
+     SkelAnime_InitFlex(play, &this->skelAnime, &gHoleVolvagiaSkel, &gHoleVolvagiaIdleAnim, NULL, NULL, 0);
+-    if (this->actor.params == BFD_CS_NONE) {
++    if (IsFieldDragon(this)) {
++        memset(&sFieldDragon, 0, sizeof(sFieldDragon));
++        sFieldDragon.actor.colChkInfo.health = 12;
++        sFieldDragon.actor.params = 0x5841;
++        sFieldDragon.actor.home.pos = this->actor.home.pos;
++        sFieldDragon.fwork[BFD_HEAD_TEX2_ALPHA] = 200.0f;
++        sFieldDragon.fwork[BFD_BODY_TEX2_ALPHA] = 180.0f;
++        sFieldDragon.fwork[BFD_MANE_COLOR_CENTER] = 160.0f;
++        sFieldDragon.fwork[BFD_MANE_COLOR_RIGHT] = 110.0f;
++        sFieldDragon.fwork[BFD_MANE_COLOR_LEFT] = 110.0f;
++        this->actionFunc = BossFd2_Wait;
++    } else if (this->actor.params == BFD_CS_NONE) {
+         BossFd2_SetupEmerge(this, play);
+     } else {
+         this->actionFunc = BossFd2_Wait;
+     }
+     Collider_InitJntSph(play, &this->collider);
+     Collider_SetJntSph(play, &this->collider, &this->actor, &sJntSphInit, this->elements);
++    if (IsFieldDragon(this)) {
++        FieldDragonReady(this, play);
++        EEE_DragonEvent(thisx, "ready", 12);
++    }
+ }
+ 
+@@ -206,5 +249,5 @@
+ 
+ void BossFd2_SetupEmerge(BossFd2* this, PlayState* play) {
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+     s16 temp_rand;
+     s8 health;
+@@ -236,5 +279,5 @@
+ void BossFd2_Emerge(BossFd2* this, PlayState* play) {
+     s8 health;
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+     Player* player = GET_PLAYER(play);
+     s16 i;
+@@ -317,5 +360,5 @@
+ 
+ void BossFd2_SetupIdle(BossFd2* this, PlayState* play) {
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+     s8 health;
+     s16 idleTime;
+@@ -354,5 +397,10 @@
+         Animation_MorphToLoop(&this->skelAnime, &gHoleVolvagiaIdleAnim, -5.0f);
+     }
+-    if (this->timers[0] == 0) {
++    if (IsFieldDragon(this) && (this->actor.xzDistToPlayer > 550.0f ||
++        fabsf(this->actor.yDistToPlayer) > 150.0f || play->csCtx.state != CS_STATE_IDLE)) {
++        this->timers[0] = 30;
++        return;
++    }
++    if (this->timers[0] == 0) {
+         if (this->actor.xzDistToPlayer < 200.0f) {
+             BossFd2_SetupClawSwipe(this, play);
+@@ -364,7 +412,19 @@
+ 
+ void BossFd2_SetupBurrow(BossFd2* this, PlayState* play) {
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+ 
+-    Animation_MorphToPlayOnce(&this->skelAnime, &gHoleVolvagiaBurrowAnim, -5.0f);
++    if (IsFieldDragon(this)) {
++        // The end of either attack gives sword-only runs an opening.
++        if (this->actionFunc == BossFd2_Vulnerable) {
++            FieldDragonReady(this, play);
++        } else {
++            bossFd->faceExposed = true;
++            BossFd2_SetupVulnerable(this, play);
++            this->work[FD2_INVINC_TIMER] = 12;
++            EEE_DragonEvent(&this->actor, "opening", bossFd->actor.colChkInfo.health);
++        }
++        return;
++    }
++    Animation_MorphToPlayOnce(&this->skelAnime, &gHoleVolvagiaBurrowAnim, -5.0f);
+     this->actionFunc = BossFd2_Burrow;
+     this->fwork[FD2_END_FRAME] = Animation_GetLastFrame(&gHoleVolvagiaBurrowAnim);
+@@ -374,5 +434,5 @@
+ 
+ void BossFd2_Burrow(BossFd2* this, PlayState* play) {
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+ 
+     if (this->work[FD2_ACTION_STATE] == 0) {
+@@ -411,5 +471,5 @@
+     s16 angleY;
+     s16 breathOpacity = 0;
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+     Player* player = GET_PLAYER(play);
+     f32 tempX;
+@@ -421,5 +481,5 @@
+     }
+     if ((25.0f <= this->skelAnime.curFrame) && (this->skelAnime.curFrame < 70.0f)) {
+-        if (this->skelAnime.curFrame == 25.0f) {
++        if (!IsFieldDragon(this) && this->skelAnime.curFrame == 25.0f) {
+             play->envCtx.unk_D8 = 0.0f;
+         }
+@@ -530,5 +590,5 @@
+ 
+ void BossFd2_Vulnerable(BossFd2* this, PlayState* play) {
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+     s16 i;
+ 
+@@ -587,5 +647,5 @@
+ 
+ void BossFd2_Damaged(BossFd2* this, PlayState* play) {
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+ 
+     SkelAnime_Update(&this->skelAnime);
+@@ -601,5 +661,16 @@
+             Audio_PlayActorSound2(&this->actor, NA_SE_EN_VALVAISA_DAMAGE2);
+         }
+-        if (Animation_OnFrame(&this->skelAnime, 20.0f)) {
++        if (IsFieldDragon(this)) {
++            if (Animation_OnFrame(&this->skelAnime, this->fwork[FD2_END_FRAME])) {
++                if (bossFd->actor.colChkInfo.health == 0) {
++                    this->work[FD2_ACTION_STATE] = 2;
++                    this->timers[0] = 28;
++                } else {
++                    FieldDragonReady(this, play);
++                }
++            }
++            return;
++        }
++        if (Animation_OnFrame(&this->skelAnime, 20.0f)) {
+             bossFd->timers[4] = 30;
+         }
+@@ -609,5 +680,13 @@
+         }
+     } else {
+-        Math_ApproachF(&this->actor.world.pos.y, -100.0f, 1.0f, 10.0f);
++        if (IsFieldDragon(this)) {
++            this->actor.world.pos.y -= 12.0f;
++            if (this->timers[0] == 0) {
++                EEE_DragonEvent(&this->actor, "defeated", 0);
++                Actor_Kill(&this->actor);
++            }
++            return;
++        }
++        Math_ApproachF(&this->actor.world.pos.y, -100.0f, 1.0f, 10.0f);
+         if (this->timers[0] == 0) {
+             this->actionFunc = BossFd2_Wait;
+@@ -651,5 +730,5 @@
+     Vec3f sp70;
+     Vec3f sp64;
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+     Camera* mainCam = Play_GetCamera(play, MAIN_CAM);
+     f32 pad3;
+@@ -806,5 +885,5 @@
+ 
+ void BossFd2_Wait(BossFd2* this, PlayState* play) {
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+ 
+     if (bossFd->handoffSignal == FD2_SIGNAL_GROUND) {
+@@ -819,5 +898,5 @@
+     s16 i;
+     ColliderInfo* hurtbox;
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+ 
+     if (this->actionFunc == BossFd2_ClawSwipe) {
+@@ -893,5 +972,13 @@
+             if ((s8)bossFd->actor.colChkInfo.health <= 0) {
+                 bossFd->actor.colChkInfo.health = 0;
+-                BossFd2_SetupDeath(this, play);
++                if (IsFieldDragon(this)) {
++                    BossFd2_SetupDamaged(this, play);
++                    this->work[FD2_DAMAGE_FLASH_TIMER] = 10;
++                    this->work[FD2_INVINC_TIMER] = 30000;
++                    this->actor.flags &= ~ACTOR_FLAG_ATTENTION_ENABLED;
++                    Audio_PlayActorSound2(&this->actor, NA_SE_EN_VALVAISA_DEAD);
++                    return;
++                }
++                BossFd2_SetupDeath(this, play);
+                 this->work[FD2_DAMAGE_FLASH_TIMER] = 10;
+                 this->work[FD2_INVINC_TIMER] = 30000;
+@@ -901,5 +988,8 @@
+                 GameInteractor_ExecuteOnBossDefeat(&this->actor);
+             } else if (damage) {
+                 BossFd2_SetupDamaged(this, play);
++                if (IsFieldDragon(this)) {
++                    EEE_DragonEvent(&this->actor, "hit", bossFd->actor.colChkInfo.health);
++                }
+                 this->work[FD2_DAMAGE_FLASH_TIMER] = 10;
+                 this->work[FD2_INVINC_TIMER] = 100;
+@@ -975,5 +1065,17 @@
+     this->work[FD2_UNK_TIMER]++;
+ 
+     this->actionFunc(this, play);
++    if (IsFieldDragon(this)) {
++        if (sFieldDragon.actor.colChkInfo.health == 0) {
++            if (this->timers[0] > 0) {
++                this->timers[0]--;
++            }
++            return;
++        }
++        if (sFieldDragon.timers[3] > 0) {
++            sFieldDragon.timers[3]--;
++        }
++        BossFd_UpdateEffects(&sFieldDragon, play);
++    }
+ 
+     for (i = 0; i < ARRAY_COUNT(this->timers); i++) {
+@@ -1005,5 +1107,5 @@
+     this->fwork[FD2_TEX2_SCROLL_X] += 3.0f;
+     this->fwork[FD2_TEX2_SCROLL_Y] -= 2.0f;
+-    if (this->actor.focus.pos.y < 90.0f) {
++    if (IsFieldDragon(this) ? sFieldDragon.actor.colChkInfo.health == 0 : this->actor.focus.pos.y < 90.0f) {
+         this->actor.flags &= ~ACTOR_FLAG_ATTENTION_ENABLED;
+     } else {
+@@ -1014,5 +1116,5 @@
+ s32 BossFd2_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* pos, Vec3s* rot, void* thisx) {
+     BossFd2* this = (BossFd2*)thisx;
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+ 
+     if (limbIndex == 31) {
+@@ -1106,5 +1208,7 @@
+             phi_f0 = temp_f2;
+         }
+-        if ((head->y >= -910.0f) && (phi_f0 < 110.0f)) {
++        if (IsFieldDragon(this) && phi_f0 < this->actor.home.pos.y + 10.0f) {
++            phi_f0 = this->actor.home.pos.y + 10.0f;
++        } else if (!IsFieldDragon(this) && (head->y >= -910.0f) && (phi_f0 < 110.0f)) {
+             phi_f0 = 110.0f;
+         }
+@@ -1171,5 +1275,5 @@
+ void BossFd2_DrawMane(BossFd2* this, PlayState* play) {
+     s32 pad;
+-    BossFd* bossFd = (BossFd*)this->actor.parent;
++    BossFd* bossFd = DragonState(this);
+     s16 i;
+ 
+@@ -1226,4 +1330,7 @@
+         POLY_OPA_DISP = Play_SetFog(play, POLY_OPA_DISP);
+     }
+     CLOSE_DISPS(play->state.gfxCtx);
++    if (IsFieldDragon(this) && sFieldDragon.actor.colChkInfo.health != 0) {
++        BossFd_DrawEffects(sFieldDragon.effects, play);
++    }
+ }

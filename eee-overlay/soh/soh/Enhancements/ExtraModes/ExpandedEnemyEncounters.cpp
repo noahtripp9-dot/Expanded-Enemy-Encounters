@@ -270,7 +270,15 @@ struct ChestTrial {
 ChestTrial chestTrial;
 TrackedStalfos* const dungeonStalfos[] = {&lobbyStalfos, &gateTrial.stalfos};
 
+constexpr char DragonSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.X1Volvagia");
+bool dragonVisit = false;
+bool dragonSpawned = false;
+int dragonAttempts = 0;
+
 void ResetVisit() {
+    dragonVisit = false;
+    dragonSpawned = false;
+    dragonAttempts = 0;
     if (budget.Attempts() != 0) {
         osSyncPrintf("[EEE] Visit ended: %d extra enemies spawned in %d attempts\n", budget.Spawned(),
                      budget.Attempts());
@@ -917,6 +925,29 @@ bool StandardEncounterAllowed(PlayState* play) {
            !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemySizes"), 0);
 }
 
+// X1 replaces the entire EEE population for this visit. Keep the original Field actors.
+void UpdateDragon(PlayState* play) {
+    Player* player = GET_PLAYER(play);
+    Vec3f site{-250.0f, 0.0f, 1700.0f};
+    if (dragonSpawned || dragonAttempts >= 12 || player == nullptr ||
+        play->csCtx.state != CS_STATE_IDLE || !CanAddEnemy(play) ||
+        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 ||
+        DistanceXZSquared(site, player->actor.world.pos) > 3200.0f * 3200.0f ||
+        DistanceXZSquared(site, player->actor.world.pos) < 350.0f * 350.0f ||
+        (dragonAttempts > 0 && play->gameplayFrames % 20 != 0)) {
+        return;
+    }
+    ++dragonAttempts;
+    if (!BossSiteClear(play, site)) {
+        SPDLOG_WARN("[EEE X1] Castle road placement blocked, attempt {}", dragonAttempts);
+        return;
+    }
+    Actor* boss = Actor_Spawn(&play->actorCtx, play, ACTOR_BOSS_FD2, site.x, site.y, site.z, 0,
+                              static_cast<s16>(0x7FFF), 0, 0x5841);
+    dragonSpawned = boss != nullptr && boss->update != nullptr;
+    SPDLOG_INFO("[EEE X1] Castle road allocation={} attempt={}", dragonSpawned, dragonAttempts);
+}
+
 void Update() {
     if (!GameInteractor::CanSpawnActor()) {
         return;
@@ -934,6 +965,14 @@ void Update() {
     }
 
     const int room = play->roomCtx.curRoom.num;
+    if (dragonVisit || CVarGetInteger(DragonSetting, 0)) {
+        if (!fieldVisit.prepared && play->sceneNum == SCENE_HYRULE_FIELD && room == 0 &&
+            StandardEncounterAllowed(play)) {
+            dragonVisit = true;
+            UpdateDragon(play);
+        }
+        return;
+    }
     const Mode mode = ConfiguredMode();
     if (play->sceneNum == SCENE_HYRULE_FIELD) {
         if (room == 0 && mode != Mode::Disabled && StandardEncounterAllowed(play)) {
@@ -1272,6 +1311,10 @@ void DrawFieldRoster(WidgetInfo&) {
 
 void RegisterWidgets() {
     WidgetPath path = {"Enhancements", "Extra Modes", SECTION_COLUMN_3};
+    SohGui::mSohMenu->AddWidget(path, "Prototype X1 - Volvagia", WIDGET_CVAR_CHECKBOX)
+        .CVar(DragonSetting)
+        .Options(UIWidgets::CheckboxOptions().DefaultValue(false)
+                     .Tooltip("Solo ground-form encounter on Castle road. Overrides regular EEE. Change before loading."));
     static const std::map<int32_t, const char*> modes = {
         {static_cast<int>(Mode::Disabled), "Disabled"},
         {static_cast<int>(Mode::WorldPresets), "World Presets"},
@@ -1352,6 +1395,11 @@ extern "C" s32 EEE_FieldWaiting(Actor* actor, PlayState* play) {
     }
     member->pursuitMemory = 100;
     return false;
+}
+
+extern "C" void EEE_DragonEvent(Actor* actor, const char* event, int hp) {
+    SPDLOG_INFO("[EEE X1] Volvagia {} hp={} at ({}, {}, {})", event, hp, actor->world.pos.x,
+                actor->world.pos.y, actor->world.pos.z);
 }
 
 extern "C" s32 EEE_FieldBossShouldWake(Actor* actor, PlayState* play) {
