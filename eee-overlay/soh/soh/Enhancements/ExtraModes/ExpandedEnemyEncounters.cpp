@@ -1870,6 +1870,13 @@ extern "C" void EEE_AdjustLocalSmokeStick(PlayState* play, f32* magnitude, s16* 
 }
 
 extern "C" s32 EEE_TrailShouldPursue(Actor* actor, PlayState* play) {
+    const auto* resident = FindResident(actor);
+    if (resident != nullptr && resident->alerted && !resident->defeated &&
+        play->transitionTrigger == TRANS_TRIGGER_OFF && play->transitionMode == TRANS_MODE_OFF &&
+        play->csCtx.state == CS_STATE_IDLE && GET_PLAYER(play) != nullptr &&
+        !(GET_PLAYER(play)->stateFlags1 & PLAYER_STATE1_DEAD)) {
+        return true;
+    }
     if ((play->sceneNum != SCENE_DEATH_MOUNTAIN_TRAIL && play->sceneNum != SCENE_HYRULE_FIELD) ||
         actor->xzDistToPlayer > 500.0f ||
         std::fabs(actor->yDistToPlayer) > 75.0f || (actor->bgCheckFlags & 1) == 0 ||
