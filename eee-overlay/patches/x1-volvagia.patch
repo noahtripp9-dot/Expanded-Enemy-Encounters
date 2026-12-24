@@ -253,15 +253,30 @@
      osSyncPrintf("FD MOVE START \n");
      this->work[BFD_VAR_TIMER]++;
      this->work[BFD_MOVE_TIMER]++;
-@@ -1444,6 +1646,7 @@
+@@ -1444,11 +1646,22 @@
      Vec3f diff;
      s16 i1;
      s16 i2;
-+    const f32 floorY = this->actor.params == 0x5841 ? this->actor.home.pos.y : 100.0f;
++    const f32 floorY = (this->actor.params == 0x5841 || this->actor.params == 0x5842) ? this->actor.home.pos.y : 100.0f;
  
      for (i1 = 0; i1 < 180; i1++, effect++) {
          if (effect->type != BFD_FX_NONE) {
-@@ -1470,7 +1673,7 @@
+             effect->timer1++;
+ 
++            if ((this->actor.params == 0x5841 || this->actor.params == 0x5842) &&
++                effect->type == BFD_FX_FIRE_BREATH) {
++                Vec3f from = effect->pos, to = from, hit;
++                CollisionPoly* poly;
++                to.x += effect->velocity.x; to.y += effect->velocity.y; to.z += effect->velocity.z;
++                if (BgCheck_AnyLineTest2(&play->colCtx, &from, &to, &hit, &poly, true,true,true,true)) {
++                    effect->type = BFD_FX_NONE;
++                    continue;
++                }
++            }
+             effect->pos.x += effect->velocity.x;
+             effect->pos.y += effect->velocity.y;
+             effect->pos.z += effect->velocity.z;
+@@ -1470,7 +1683,7 @@
              } else if ((effect->type == BFD_FX_DEBRIS) || (effect->type == BFD_FX_SKULL_PIECE)) {
                  effect->vFdFxRotX += 0.55f;
                  effect->vFdFxRotY += 0.1f;
@@ -270,7 +285,7 @@
                      effect->type = 0;
                  }
              } else if (effect->type == BFD_FX_DUST) {
-@@ -1499,7 +1702,7 @@
+@@ -1499,7 +1712,7 @@
                          effect->scale += effect->vFdFxScaleMod;
                          effect->vFdFxScaleMod += 0.08f;
                      }
@@ -279,7 +294,7 @@
                          effect->accel.y = 5.0f;
                          effect->timer2++;
                          effect->velocity.y = 0.0f;
-@@ -1650,6 +1853,9 @@
+@@ -1650,6 +1863,9 @@
      s32 pad;
      BossFd* this = (BossFd*)thisx;
  
