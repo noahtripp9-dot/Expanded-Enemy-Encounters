@@ -505,12 +505,13 @@
          EnPeehat_Flying_SetStateLanding(this);
      } else if (this->actor.xzDistToPlayer < this->xzDistMax) {
          if (this->unk_2FA < MAX_LARVA && (play->gameplayFrames & 7) == 0) {
-@@ -508,12 +511,12 @@
+@@ -507,13 +510,13 @@
+ 
      Math_SmoothStepToF(&this->actor.speedXZ, 3.0f, 1.0f, 0.25f, 0.0f);
      Math_SmoothStepToF(&this->actor.world.pos.y, this->actor.floorHeight + 80.0f, 1.0f, 3.0f, 0.0f);
-     if (this->seekPlayerTimer <= 0) {
--        EnPeehat_Ground_SetStateLanding(this);
+-    if (this->seekPlayerTimer <= 0) {
 +    if (!EEE_FieldEngaged(&this->actor) && this->seekPlayerTimer <= 0) {
+         EnPeehat_Ground_SetStateLanding(this);
          this->riseDelayTimer = 40;
      } else {
          this->seekPlayerTimer--;
