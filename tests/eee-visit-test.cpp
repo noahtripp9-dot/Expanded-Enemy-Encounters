@@ -9,6 +9,16 @@ static_assert(EEE::CountAtDensity(true, 3, 4) == 3);
 static_assert(EEE::CountAtDensity(true, 9, 4) == 4);
 static_assert(EEE::CountAtDensity(true, 4, 2) == 2);
 static_assert(EEE::CountAtDensity(true, 4, 1) == 1);
+static_assert(EEE::FieldEnemyTarget(0) == 2);
+static_assert(EEE::FieldEnemyTarget(1) == 2);
+static_assert(EEE::FieldEnemyTarget(5) == 5);
+static_assert(EEE::FieldEnemyTarget(20) == EEE::MaxDifficulty);
+static_assert(EEE::FieldBossCount(4) == 1 && EEE::FieldBossCount(5) == 2);
+static_assert(EEE::FieldBossCount(8) == 2 && EEE::FieldBossCount(9) == 3 && EEE::FieldBossCount(10) == 3);
+static_assert(EEE::FieldGroupForMember(0) == 0 && EEE::FieldGroupForMember(1) == 0);
+static_assert(EEE::FieldGroupForMember(2) == 1 && EEE::FieldGroupForMember(3) == 1);
+static_assert(EEE::FieldGroupForMember(4) == 2 && EEE::FieldGroupForMember(6) == 2);
+static_assert(EEE::FieldGroupForMember(7) == 3 && EEE::FieldGroupForMember(9) == EEE::MaxFieldGroups - 1);
 
 int main() {
     EEE::VisitBudget budget;

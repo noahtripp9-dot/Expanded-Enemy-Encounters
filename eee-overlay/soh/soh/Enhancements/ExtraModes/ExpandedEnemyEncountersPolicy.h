@@ -4,6 +4,25 @@ namespace EEE {
 enum class SpawnSlot { Primary, Secondary };
 enum class RetryPolicy { Bounded, UntilTarget };
 constexpr int MaxDensity = 4;
+constexpr int MaxDifficulty = 10;
+constexpr int MaxFieldGroups = 4;
+
+constexpr int DifficultyLevel(int level) {
+    return level < 1 ? 1 : (level > MaxDifficulty ? MaxDifficulty : level);
+}
+
+constexpr int FieldEnemyTarget(int level) {
+    return DifficultyLevel(level) < 2 ? 2 : DifficultyLevel(level);
+}
+
+constexpr int FieldBossCount(int level) {
+    return level < 5 ? 1 : (level < 9 ? 2 : 3);
+}
+
+// The first two groups are pairs. The later ones hold up to three enemies.
+constexpr int FieldGroupForMember(int index) {
+    return index < 4 ? index / 2 : 2 + (index - 4) / 3;
+}
 
 constexpr int CountAtDensity(bool enabled, int density, int locationCap) {
     if (!enabled || locationCap <= 0) {

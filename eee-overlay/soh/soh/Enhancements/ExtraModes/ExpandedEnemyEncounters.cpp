@@ -1,7 +1,13 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
+#include <random>
+#include <string>
+#include <vector>
+#include <imgui.h>
 #include <spdlog/spdlog.h>
 #include <libultraship/bridge.h>
 #include "functions.h"
@@ -42,7 +48,7 @@ struct SmokeCase {
 constexpr SmokeCase SmokeCases[] = {
     {"disabled", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 0, 0},
     {"field", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 1, 1},
-    {"field-max", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 4, 4},
+    {"field-max", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 1, 1},
     {"field-return", ENTR_HYRULE_FIELD_WOODED_EXIT, SCENE_HYRULE_FIELD, 0, 1, 1, {-1, -1}, true},
     {"lake", ENTR_LAKE_HYLIA_NORTH_EXIT, SCENE_LAKE_HYLIA, 0, 1, 0},
     {"trail", ENTR_DEATH_MOUNTAIN_TRAIL_BOTTOM_EXIT, SCENE_DEATH_MOUNTAIN_TRAIL, 0, 1, 1,
@@ -85,23 +91,18 @@ const SmokeCase* ActiveSmokeCase() {
     return selected;
 }
 
-Actor* smokeActors[2 * EEE::MaxDensity]{};
+Actor* smokeActors[EEE::MaxDifficulty]{};
 
 constexpr char EnabledSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Enabled");
-constexpr char IronKnuckleSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldIronKnuckle");
-// On the open slope east of the Lon Lon Ranch exit, away from the gate and road.
-constexpr Vec3f FieldIronKnuckleSite{-850.0f, 180.0f, 5700.0f};
-bool ironKnuckleSpawned = false;
-Actor* ironKnuckle = nullptr;
+constexpr char ModeSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Mode");
+constexpr char FieldBossesSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldBosses");
+constexpr char LegacyIronKnuckleSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldIronKnuckle");
 constexpr char DensitySetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Density");
-constexpr const char* FieldSlotSettings[] = {
+constexpr const char* LegacySlotSettings[] = {
     CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldSlot1"),
     CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldSlot2"),
 };
-constexpr int FieldUsePreset = 0;
-constexpr int FieldEmpty = 1;
-constexpr int FieldFirstVariant = 2;
-int fieldChoices[2]{};
+enum class Mode { Disabled, WorldPresets, CustomPresets };
 constexpr int FireTempleTorchSlugRoom = 15;
 constexpr int ForestChestRoom = 6;
 constexpr int ForestChestFlag = 0;
@@ -121,6 +122,58 @@ constexpr EnemyVariant TorchSlug{"Torch Slug", ACTOR_EN_BW, 0, 0};
 constexpr EnemyVariant Guay{"Guay", ACTOR_EN_CROW, 0, 0};
 constexpr EnemyVariant Keese{"Keese", ACTOR_EN_FIREFLY, 2, 2};
 constexpr EnemyVariant DekuBaba{"Deku Baba", ACTOR_EN_DEKUBABA, 0, 0};
+constexpr EnemyVariant FieldPreset[] = {Stalfos, Wolfos, RedTektite, Guay, Keese};
+// The first group can meet Link at any entrance. Later World Preset groups use these areas.
+constexpr Vec3f FieldGroupZones[] = {{}, {-250.0f, 0.0f, 1700.0f}, {2150.0f, 381.0f, 4800.0f},
+                                     {-4800.0f, -141.0f, 9300.0f}};
+static_assert(ARRAY_COUNT(FieldGroupZones) == EEE::MaxFieldGroups);
+
+struct FieldBossSite {
+    const char* name;
+    Vec3f position;
+    s16 params;
+};
+
+// Non-story Iron Knuckles with the engine's 0xFF no-switch sentinel.
+constexpr FieldBossSite FieldBossSites[] = {
+    {"east of Lon Lon Ranch", {-850.0f, 180.0f, 5700.0f}, -255},
+    {"northern plain", {1000.0f, 1.0f, 2200.0f}, -254},
+    {"western lowlands", {-4300.0f, -300.0f, 1850.0f}, -253},
+};
+
+struct FieldMember {
+    EnemyVariant variant{};
+    s16 height = 0;
+    bool spawned = false;
+};
+
+struct FieldGroup {
+    Vec3f center{};
+    int attempts = 0;
+    bool started = false;
+};
+
+struct FieldBossState {
+    Actor* actor = nullptr;
+    bool spawned = false;
+};
+
+struct FieldVisit {
+    Mode mode = Mode::Disabled;
+    int difficulty = 1;
+    int count = 0;
+    int wait = EEE::VisitBudget::Delay;
+    int attempts = 0;
+    int bossCount = 0;
+    int nextGroup = 0;
+    bool prepared = false;
+    FieldMember members[EEE::MaxDifficulty]{};
+    FieldGroup groups[EEE::MaxFieldGroups]{};
+    FieldBossState bosses[ARRAY_COUNT(FieldBossSites)]{};
+};
+
+FieldVisit fieldVisit;
+unsigned int customRosterCursor = 0;
 constexpr int GuayCap = 2;
 constexpr int TrailCapPerSpecies = 2;
 
@@ -137,7 +190,6 @@ struct Encounter {
 };
 
 constexpr Encounter Encounters[] = {
-    {SCENE_HYRULE_FIELD, 0, EncounterKind::Overworld, {&Stalfos, EEE::MaxDensity}, {&Wolfos, EEE::MaxDensity}},
     {SCENE_LAKE_HYLIA, 0, EncounterKind::Overworld, {&Stalfos, 2}, {}},
     {SCENE_DEATH_MOUNTAIN_TRAIL, 0, EncounterKind::Overworld, {&RedTektite, TrailCapPerSpecies}, {&TorchSlug, TrailCapPerSpecies}},
     {SCENE_GERUDO_VALLEY, 0, EncounterKind::Overworld, {&Guay, GuayCap}, {}},
@@ -153,27 +205,53 @@ struct TrackedGuay {
     Actor* actor = nullptr;
     bool defeated = false;
 };
-TrackedGuay regionalGuays[2 * EEE::MaxDensity];
-Actor* pursuitExtras[2 * EEE::MaxDensity]{};
+TrackedGuay regionalGuays[EEE::MaxDifficulty];
+Actor* pursuitExtras[EEE::MaxDifficulty]{};
 
-EnemyVariant ResolveFieldChoice(int choice, const EnemyVariant& preset) {
-    if (choice == FieldEmpty) {
-        return {};
-    }
-    if (choice < FieldFirstVariant) {
-        return preset;
-    }
+EnemyVariant CatalogVariant(int index) {
     EnemyVariant variant{};
-    variant.name = EEE_GetRandomizerVariant(choice - FieldFirstVariant, &variant.actor, &variant.catalogParams);
-    if (variant.name == nullptr) {
-        return preset;
-    }
+    variant.name = EEE_GetRandomizerVariant(index, &variant.actor, &variant.catalogParams);
     variant.params = variant.catalogParams;
     if (variant.actor == ACTOR_EN_WF || variant.actor == ACTOR_EN_IK) {
         // Standalone encounters must not depend on a scene switch.
         variant.params -= 256;
     }
     return variant;
+}
+
+Mode ConfiguredMode() {
+    const int mode = CVarGetInteger(ModeSetting, -1);
+    if (mode >= 0 && mode <= static_cast<int>(Mode::CustomPresets)) {
+        return static_cast<Mode>(mode);
+    }
+    if (!CVarGetInteger(EnabledSetting, 0)) {
+        return Mode::Disabled;
+    }
+    const bool legacyCustom = CVarGetInteger(LegacySlotSettings[0], 0) != 0 ||
+                              CVarGetInteger(LegacySlotSettings[1], 0) != 0;
+    return legacyCustom ? Mode::CustomPresets : Mode::WorldPresets;
+}
+
+std::string FieldRosterSetting(int index) {
+    return CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Custom.HyruleField.Enemy") + std::to_string(index);
+}
+
+bool InFieldPreset(const EnemyVariant& variant) {
+    return std::any_of(std::begin(FieldPreset), std::end(FieldPreset), [&](const EnemyVariant& entry) {
+        return variant.actor == entry.actor && variant.catalogParams == entry.catalogParams;
+    });
+}
+
+bool InCustomRoster(int index, const EnemyVariant& variant) {
+    const int primary = CVarGetInteger(LegacySlotSettings[0], 0);
+    const int secondary = CVarGetInteger(LegacySlotSettings[1], 0);
+    const bool legacySelection = (primary == index + 2 || secondary == index + 2 ||
+                                  (primary == 0 && variant.actor == Stalfos.actor &&
+                                   variant.catalogParams == Stalfos.catalogParams) ||
+                                  (secondary == 0 && variant.actor == Wolfos.actor &&
+                                   variant.catalogParams == Wolfos.catalogParams));
+    const bool defaultChecked = primary == 0 && secondary == 0 ? InFieldPreset(variant) : legacySelection;
+    return CVarGetInteger(FieldRosterSetting(index).c_str(), defaultChecked) != 0;
 }
 
 EEE::VisitBudget budget;
@@ -213,8 +291,7 @@ void ResetVisit() {
     for (auto& extra : pursuitExtras) {
         extra = nullptr;
     }
-    ironKnuckleSpawned = false;
-    ironKnuckle = nullptr;
+    fieldVisit = {};
     for (auto& guay : regionalGuays) {
         guay = {};
     }
@@ -364,13 +441,165 @@ bool CanAddEnemy(PlayState* play) {
     return total < 180 && play->actorCtx.actorLists[ACTORCAT_ENEMY].length < 16;
 }
 
-void UpdateFieldIronKnuckle(PlayState* play) {
-    if (ironKnuckleSpawned || !CVarGetInteger(IronKnuckleSetting, 0) ||
-        play->csCtx.state != CS_STATE_IDLE || play->gameplayFrames % 20 != 0 || !CanAddEnemy(play)) {
+float DistanceXZSquared(const Vec3f& first, const Vec3f& second) {
+    const float dx = first.x - second.x;
+    const float dz = first.z - second.z;
+    return dx * dx + dz * dz;
+}
+
+bool BossSiteClear(PlayState* play, Vec3f& pos) {
+    if (!GroundAt(play, pos.x, pos.z, pos.y, pos.y)) {
+        return false;
+    }
+    constexpr float footprint[][2] = {{90, 0}, {-90, 0}, {0, 90}, {0, -90}};
+    for (const auto& offset : footprint) {
+        float y;
+        if (!GroundAt(play, pos.x + offset[0], pos.z + offset[1], pos.y, y) ||
+            std::fabs(y - pos.y) > 25.0f) {
+            return false;
+        }
+    }
+    Vec3f torso{pos.x, pos.y + 90.0f, pos.z};
+    Vec3f upper{pos.x, pos.y + 155.0f, pos.z};
+    if (BgCheck_SphVsFirstPoly(&play->colCtx, &torso, 60.0f) ||
+        BgCheck_SphVsFirstPoly(&play->colCtx, &upper, 60.0f)) {
+        return false;
+    }
+    for (Actor* enemy = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; enemy; enemy = enemy->next) {
+        if (DistanceXZSquared(pos, enemy->world.pos) < 170.0f * 170.0f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool FieldBossesEnabled() {
+    return CVarGetInteger(FieldBossesSetting, CVarGetInteger(LegacyIronKnuckleSetting, 0)) != 0;
+}
+
+bool UpdateFieldBosses(PlayState* play, const Vec3f& origin) {
+    if (play->gameplayFrames % 20 != 0 || !FieldBossesEnabled()) {
+        return false;
+    }
+    for (int index = 0; index < fieldVisit.bossCount; ++index) {
+        const auto& site = FieldBossSites[index];
+        auto& state = fieldVisit.bosses[index];
+        const float distance = DistanceXZSquared(origin, site.position);
+        if (state.spawned || distance < 230.0f * 230.0f || distance > 1500.0f * 1500.0f) {
+            continue;
+        }
+        Vec3f pos = site.position;
+        if (!BossSiteClear(play, pos)) {
+            continue;
+        }
+        state.actor = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_IK, pos.x, pos.y, pos.z, 0, 0, 0, site.params);
+        if (state.actor != nullptr) {
+            state.spawned = true;
+            SPDLOG_INFO("[EEE miniboss] Iron Knuckle spawned {} at site {}", site.name, index + 1);
+            // Let initialization move it into the enemy list before attempting another spawn.
+            return true;
+        }
+    }
+    return false;
+}
+
+void TrackExtra(PlayState* play, Actor* extra, const EnemyVariant& variant) {
+    if (extra == nullptr) {
         return;
     }
+    if (ActiveSmokeCase() != nullptr) {
+        for (auto& actor : smokeActors) {
+            if (actor == nullptr) {
+                actor = extra;
+                break;
+            }
+        }
+    }
+    const bool fieldTektite = play->sceneNum == SCENE_HYRULE_FIELD &&
+                              variant.actor == RedTektite.actor && variant.params == RedTektite.params;
+    if (play->sceneNum == SCENE_DEATH_MOUNTAIN_TRAIL || fieldTektite) {
+        for (auto& tracked : pursuitExtras) {
+            if (tracked == nullptr) {
+                tracked = extra;
+                break;
+            }
+        }
+    }
+    if (variant.actor == ACTOR_EN_CROW) {
+        for (auto& guay : regionalGuays) {
+            if (guay.actor == nullptr) {
+                guay = {extra, false};
+                break;
+            }
+        }
+    }
+}
+
+void PrepareFieldVisit(PlayState* play, int room, Mode mode) {
+    fieldVisit.prepared = true;
+    fieldVisit.mode = mode;
+    fieldVisit.difficulty = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 1));
+    fieldVisit.bossCount = FieldBossesEnabled() ? EEE::FieldBossCount(fieldVisit.difficulty) : 0;
+    std::vector<FieldMember> roster;
+    const auto addEligible = [&](const EnemyVariant& variant) {
+        s16 height;
+        if (EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum, room, &height)) {
+            roster.push_back({variant, height});
+        } else {
+            SPDLOG_INFO("[EEE field] {} is incompatible with this scene", variant.name);
+        }
+    };
+    if (mode == Mode::WorldPresets) {
+        for (const auto& variant : FieldPreset) {
+            addEligible(variant);
+        }
+    } else {
+        for (int index = 0; index < EEE_RandomizerVariantCount(); ++index) {
+            const auto variant = CatalogVariant(index);
+            if (InCustomRoster(index, variant)) {
+                addEligible(variant);
+            }
+        }
+        // A stable shuffle lets fresh visits rotate through the whole pool, including any remainder.
+        std::mt19937 random(static_cast<unsigned int>(gSaveContext.ship.stats.fileCreatedAt));
+        std::shuffle(roster.begin(), roster.end(), random);
+    }
+
+    if (!roster.empty()) {
+        fieldVisit.count = EEE::FieldEnemyTarget(fieldVisit.difficulty);
+        const auto start = mode == Mode::CustomPresets ? customRosterCursor % roster.size() : 0;
+        for (int member = 0; member < fieldVisit.count; ++member) {
+            fieldVisit.members[member] = roster[(start + member) % roster.size()];
+        }
+        if (mode == Mode::CustomPresets) {
+            customRosterCursor += fieldVisit.count;
+        }
+    }
+    SPDLOG_INFO("[EEE field] Visit planned: level {}, {} extras from {} variants, {} boss sites",
+                fieldVisit.difficulty, fieldVisit.count, roster.size(), fieldVisit.bossCount);
+}
+
+bool FieldGroupInRange(int index, const Vec3f& origin) {
+    const auto& group = fieldVisit.groups[index];
+    if (group.started) {
+        return DistanceXZSquared(origin, group.center) <= 700.0f * 700.0f;
+    }
+    if (index != 0 && fieldVisit.mode == Mode::WorldPresets &&
+        DistanceXZSquared(origin, FieldGroupZones[index]) > 1550.0f * 1550.0f) {
+        return false;
+    }
+    for (const auto& previous : fieldVisit.groups) {
+        if (previous.started && DistanceXZSquared(origin, previous.center) < 850.0f * 850.0f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void UpdateField(PlayState* play, int room, Mode mode) {
     Player* player = GET_PLAYER(play);
-    if (player == nullptr || (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0) {
+    if (player == nullptr || play->csCtx.state != CS_STATE_IDLE ||
+        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, room) || !CanAddEnemy(play)) {
         return;
     }
     const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
@@ -378,39 +607,58 @@ void UpdateFieldIronKnuckle(PlayState* play) {
     if (anchor == nullptr || (anchor->bgCheckFlags & 1) == 0) {
         return;
     }
-    const Vec3f& origin = anchor->world.pos;
-    const float dx = origin.x - FieldIronKnuckleSite.x;
-    const float dz = origin.z - FieldIronKnuckleSite.z;
-    const float distanceSquared = dx * dx + dz * dz;
-    if (!std::isfinite(distanceSquared) || distanceSquared < 220.0f * 220.0f ||
-        distanceSquared > 1500.0f * 1500.0f) {
+    Vec3f origin = anchor->world.pos;
+    if (!GroundAt(play, origin.x, origin.z, origin.y, origin.y)) {
+        return;
+    }
+    if (!fieldVisit.prepared) {
+        PrepareFieldVisit(play, room, mode);
+    }
+    if (UpdateFieldBosses(play, origin)) {
+        return;
+    }
+    if (fieldVisit.wait > 0) {
+        --fieldVisit.wait;
         return;
     }
 
-    Vec3f pos = FieldIronKnuckleSite;
-    if (!GroundAt(play, pos.x, pos.z, pos.y, pos.y)) {
-        return;
-    }
-    constexpr float footprint[][2] = {{90, 0}, {-90, 0}, {0, 90}, {0, -90}};
-    for (const auto& offset : footprint) {
-        float y;
-        if (!GroundAt(play, pos.x + offset[0], pos.z + offset[1], pos.y, y) ||
-            std::fabs(y - pos.y) > 25.0f) {
+    for (int offset = 0; offset < EEE::MaxFieldGroups; ++offset) {
+        const int groupIndex = (fieldVisit.nextGroup + offset) % EEE::MaxFieldGroups;
+        int pending[3];
+        int count = 0;
+        for (int member = 0; member < fieldVisit.count; ++member) {
+            if (EEE::FieldGroupForMember(member) == groupIndex && !fieldVisit.members[member].spawned) {
+                pending[count++] = member;
+            }
+        }
+        if (count == 0 || !FieldGroupInRange(groupIndex, origin)) {
+            continue;
+        }
+
+        auto& group = fieldVisit.groups[groupIndex];
+        const int attempt = group.attempts++;
+        ++fieldVisit.attempts;
+        fieldVisit.nextGroup = (groupIndex + 1) % EEE::MaxFieldGroups;
+        fieldVisit.wait = EEE::VisitBudget::RetryDelay;
+        auto& member = fieldVisit.members[pending[attempt % count]];
+        Vec3f pos{};
+        if (!FindFieldPosition(play, origin, member.variant, member.height, attempt, pos)) {
             return;
         }
-    }
-    Vec3f torso{pos.x, pos.y + 90.0f, pos.z};
-    Vec3f upper{pos.x, pos.y + 155.0f, pos.z};
-    if (BgCheck_SphVsFirstPoly(&play->colCtx, &torso, 60.0f) ||
-        BgCheck_SphVsFirstPoly(&play->colCtx, &upper, 60.0f)) {
+        const auto& variant = member.variant;
+        Actor* extra = Actor_Spawn(&play->actorCtx, play, variant.actor, pos.x, pos.y, pos.z, 0, 0, 0, variant.params);
+        if (extra != nullptr) {
+            TrackExtra(play, extra, variant);
+            member.spawned = true;
+            if (!group.started) {
+                group.started = true;
+                group.center = origin;
+            }
+            SPDLOG_INFO("[EEE field] {} spawned in group {}; mounted={}", variant.name, groupIndex + 1, mounted);
+        } else if (attempt == 0) {
+            SPDLOG_INFO("[EEE field] {} actor spawn returned null for group {}", variant.name, groupIndex + 1);
+        }
         return;
-    }
-    // Non-story variant 1 with the engine's 0xFF no-switch sentinel.
-    constexpr s16 params = -255;
-    ironKnuckle = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_IK, pos.x, pos.y, pos.z, 0, 0, 0, params);
-    if (ironKnuckle != nullptr) {
-        ironKnuckleSpawned = true;
-        SPDLOG_INFO("[EEE miniboss] Iron Knuckle spawned east of Lon Lon Ranch");
     }
 }
 
@@ -599,6 +847,13 @@ void Update() {
     }
 
     const int room = play->roomCtx.curRoom.num;
+    const Mode mode = ConfiguredMode();
+    if (play->sceneNum == SCENE_HYRULE_FIELD) {
+        if (room == 0 && mode != Mode::Disabled && StandardEncounterAllowed(play)) {
+            UpdateField(play, room, mode);
+        }
+        return;
+    }
     // Unfinished clear-gated encounters reset with their vanilla group on room exit.
     if (play->sceneNum == SCENE_FIRE_TEMPLE && gateTrial.shutterIndex >= 0 && room != FireTempleTorchSlugRoom &&
         !Flags_GetClear(play, FireTempleTorchSlugRoom)) {
@@ -622,21 +877,10 @@ void Update() {
         return;
     }
 
-    if (play->sceneNum == SCENE_HYRULE_FIELD) {
-        UpdateFieldIronKnuckle(play);
-    }
-
-    const bool enabled = CVarGetInteger(EnabledSetting, 0) != 0;
+    const bool enabled = mode != Mode::Disabled;
     const int density = CVarGetInteger(DensitySetting, 1);
-    const bool atField = play->sceneNum == SCENE_HYRULE_FIELD;
-    const EnemyVariant fieldPrimary = atField ? ResolveFieldChoice(fieldChoices[0], *encounter->primary.variant)
-                                             : EnemyVariant{};
-    const EnemyVariant fieldSecondary = atField ? ResolveFieldChoice(fieldChoices[1], *encounter->secondary.variant)
-                                               : EnemyVariant{};
-    const int primary = EEE::CountAtDensity(enabled && (!atField || fieldPrimary.name != nullptr), density,
-                                           encounter->primary.cap);
-    const int secondary = EEE::CountAtDensity(enabled && (!atField || fieldSecondary.name != nullptr), density,
-                                             encounter->secondary.cap);
+    const int primary = EEE::CountAtDensity(enabled, density, encounter->primary.cap);
+    const int secondary = EEE::CountAtDensity(enabled, density, encounter->secondary.cap);
     if (encounter->kind == EncounterKind::ClearShutter) {
         UpdateGateTrial(play, primary > 0);
         return;
@@ -654,24 +898,21 @@ void Update() {
         (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, room) || !CanAddEnemy(play)) {
         return;
     }
-    const bool regional = encounter->kind == EncounterKind::Overworld && !atField &&
-                          play->sceneNum != SCENE_LAKE_HYLIA;
+    const bool regional = encounter->kind == EncounterKind::Overworld && play->sceneNum != SCENE_LAKE_HYLIA;
     const bool atFireTemple = encounter->kind == EncounterKind::DungeonLobby;
-    const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
-    const Actor* anchor = mounted ? player->rideActor : &player->actor;
-    if ((mounted && !atField) || anchor == nullptr || (anchor->bgCheckFlags & 1) == 0) {
+    const Actor& anchor = player->actor;
+    if ((player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0 || (anchor.bgCheckFlags & 1) == 0) {
         return;
     }
     float groundY;
-    const Vec3f& origin = anchor->world.pos;
+    const Vec3f& origin = anchor.world.pos;
     if (!GroundAt(play, origin.x, origin.z, origin.y, groundY)) {
         return;
     }
 
     const auto trySpawn = [&](EEE::SpawnSlot slot, int attempt) {
         const auto& definition = slot == EEE::SpawnSlot::Primary ? encounter->primary : encounter->secondary;
-        const EnemyVariant& variant = atField ? (slot == EEE::SpawnSlot::Primary ? fieldPrimary : fieldSecondary)
-                                              : *definition.variant;
+        const EnemyVariant& variant = *definition.variant;
         const bool trace = ActiveSmokeCase() != nullptr && attempt < 2;
         s16 spawnHeight;
         if (!EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum, room, &spawnHeight)) {
@@ -682,9 +923,8 @@ void Update() {
             return false;
         }
         Vec3f pos{};
-        const bool placed = atField ? FindFieldPosition(play, origin, variant, spawnHeight, attempt, pos)
-                            : regional ? FindRegionalPosition(play, origin, variant, spawnHeight, attempt, pos)
-                                       : FindPosition(play, origin, attempt, pos);
+        const bool placed = regional ? FindRegionalPosition(play, origin, variant, spawnHeight, attempt, pos)
+                                     : FindPosition(play, origin, attempt, pos);
         if (!placed) {
             if (trace) {
                 SPDLOG_INFO("[EEE smoke] {} had no safe placement near ({}, {}, {})", variant.name, origin.x,
@@ -708,44 +948,14 @@ void Update() {
         if (extra == nullptr && trace) {
             SPDLOG_INFO("[EEE smoke] {} native actor spawn returned null", variant.name);
         }
-        if (extra != nullptr && ActiveSmokeCase() != nullptr) {
-            for (auto& actor : smokeActors) {
-                if (actor == nullptr) {
-                    actor = extra;
-                    break;
-                }
-            }
-        }
+        TrackExtra(play, extra, variant);
         if (atFireTemple) {
             lobbyStalfos.actor = extra;
         }
-        const bool usesPursuit = play->sceneNum == SCENE_DEATH_MOUNTAIN_TRAIL ||
-                                 (atField && variant.actor == RedTektite.actor && variant.params == RedTektite.params);
-        if (extra != nullptr && usesPursuit) {
-            for (auto& tracked : pursuitExtras) {
-                if (tracked == nullptr) {
-                    tracked = extra;
-                    break;
-                }
-            }
-        }
-        if (extra != nullptr && variant.actor == ACTOR_EN_CROW) {
-            for (auto& guay : regionalGuays) {
-                if (guay.actor == nullptr) {
-                    guay = {extra, false};
-                    break;
-                }
-            }
-        }
-        if (extra != nullptr && (atField || regional)) {
+        if (extra != nullptr && regional) {
             const int target = slot == EEE::SpawnSlot::Primary ? primary : secondary;
-            if (atField) {
-                SPDLOG_INFO("[EEE field] {} {}/{} spawned; mounted={}", variant.name,
-                            budget.Spawned(slot) + 1, target, mounted);
-            } else {
-                SPDLOG_INFO("[EEE region] scene={} {} {}/{} spawned", play->sceneNum, variant.name,
-                            budget.Spawned(slot) + 1, target);
-            }
+            SPDLOG_INFO("[EEE region] scene={} {} {}/{} spawned", play->sceneNum, variant.name,
+                        budget.Spawned(slot) + 1, target);
         }
         if (play->sceneNum == SCENE_LAKE_HYLIA && extra == nullptr) {
             osSyncPrintf("[EEE] Lake Hylia actor spawn rejected on attempt %d\n", attempt + 1);
@@ -756,7 +966,7 @@ void Update() {
         lobbyStalfos.visit.Tick(trySpawn);
     } else {
         budget.Tick(primary, secondary, true, trySpawn,
-                    (atField || regional) ? EEE::RetryPolicy::UntilTarget : EEE::RetryPolicy::Bounded);
+                    regional ? EEE::RetryPolicy::UntilTarget : EEE::RetryPolicy::Bounded);
     }
 }
 
@@ -826,11 +1036,19 @@ void UpdateLocalSmoke() {
         }
         return;
     }
-    const int primary = budget.Spawned(EEE::SpawnSlot::Primary);
-    const int secondary = budget.Spawned(EEE::SpawnSlot::Secondary);
+    const bool field = test.scene == SCENE_HYRULE_FIELD;
+    const int primary = field ? fieldVisit.members[0].spawned : budget.Spawned(EEE::SpawnSlot::Primary);
+    const int secondary = field ? fieldVisit.members[1].spawned : budget.Spawned(EEE::SpawnSlot::Secondary);
+    if (field && std::strcmp(test.name, "field-max") == 0 && fieldVisit.prepared &&
+        fieldVisit.count != EEE::MaxDifficulty) {
+        finished = true;
+        SPDLOG_ERROR("[EEE smoke] FAIL field-max: expected {} planned extras, got {}", EEE::MaxDifficulty,
+                     fieldVisit.count);
+        return;
+    }
     if (test.primary == 0 && stableFrames >= 240) {
         finished = true;
-        if (budget.Spawned() == 0 && !ironKnuckleSpawned) {
+        if (fieldVisit.count == 0 && !fieldVisit.bosses[0].spawned) {
             SPDLOG_INFO("[EEE smoke] PASS disabled field: no extras");
         } else {
             SPDLOG_ERROR("[EEE smoke] FAIL disabled field spawned extras");
@@ -842,7 +1060,7 @@ void UpdateLocalSmoke() {
                 ++ready;
             }
         }
-        if (ready == primary + secondary) {
+        if (ready == primary + secondary || (field && ready > primary + secondary)) {
             if (test.fieldReentry && !leftField) {
                 leftField = true;
                 stableFrames = 0;
@@ -868,7 +1086,7 @@ void UpdateLocalSmoke() {
         const auto& pos = GET_PLAYER(play)->actor.world.pos;
         SPDLOG_ERROR("[EEE smoke] FAIL {} entrance {} at ({}, {}, {}): primary {}/{}, secondary {}/{}, attempts {}",
                      test.name, gSaveContext.entranceIndex, pos.x, pos.y, pos.z, primary, test.primary, secondary,
-                     test.secondary, budget.Attempts());
+                     test.secondary, field ? fieldVisit.attempts : budget.Attempts());
     }
 }
 
@@ -879,8 +1097,10 @@ void RegisterHooks() {
                 guay.defeated = true;
             }
         }
-        if (ironKnuckle == defeated) {
-            SPDLOG_INFO("[EEE miniboss] Iron Knuckle defeated; remains gone for this visit");
+        for (int index = 0; index < ARRAY_COUNT(fieldVisit.bosses); ++index) {
+            if (fieldVisit.bosses[index].actor == defeated) {
+                SPDLOG_INFO("[EEE miniboss] Iron Knuckle defeated {}", FieldBossSites[index].name);
+            }
         }
         for (auto* stalfos : dungeonStalfos) {
             if (stalfos->actor == defeated) {
@@ -906,8 +1126,10 @@ void RegisterHooks() {
                 guay = {};
             }
         }
-        if (ironKnuckle == destroyed) {
-            ironKnuckle = nullptr;
+        for (auto& boss : fieldVisit.bosses) {
+            if (boss.actor == destroyed) {
+                boss.actor = nullptr;
+            }
         }
         if (chestTrial.extra == destroyed) {
             chestTrial.extra = nullptr;
@@ -919,55 +1141,95 @@ void RegisterHooks() {
             }
         }
     });
-    COND_HOOK(OnSceneInit, true, [](int16_t scene) {
-        ResetVisit();
-        if (scene == SCENE_HYRULE_FIELD) {
-            for (int slot = 0; slot < ARRAY_COUNT(fieldChoices); ++slot) {
-                fieldChoices[slot] = CVarGetInteger(FieldSlotSettings[slot], FieldUsePreset);
-            }
-        }
-    });
+    COND_HOOK(OnSceneInit, true, [](int16_t) { ResetVisit(); });
     COND_HOOK(OnPlayDestroy, true, []() { ResetVisit(); });
     COND_HOOK(OnGameFrameUpdate, true, Update);
     COND_HOOK(OnGameFrameUpdate, ActiveSmokeCase() != nullptr, UpdateLocalSmoke);
 }
 
-void RegisterWidgets() {
-    WidgetPath path = {"Enhancements", "Extra Modes", SECTION_COLUMN_2};
-    SohGui::mSohMenu->AddWidget(path, "Expanded Enemy Encounters", WIDGET_CVAR_CHECKBOX)
-        .CVar(EnabledSetting)
-        .Options(UIWidgets::CheckboxOptions().DefaultValue(false)
-                     .Tooltip("Adds extra enemies to supported areas. Turning it off stops new spawns; "
-                              "active enemies can still be defeated."));
-    SohGui::mSohMenu->AddWidget(path, "EEE Encounter Density", WIDGET_CVAR_SLIDER_INT)
-        .CVar(DensitySetting)
-        .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxDensity).DefaultValue(1)
-                     .Format("%d")
-                     .Tooltip("Hyrule Field adds up to four per slot. Other supported overworld areas cap "
-                              "at two per species. Supported dungeon rooms cap at one extra."));
-    static const auto fieldOptions = [] {
-        std::map<int32_t, const char*> options{{FieldUsePreset, "Preset"}, {FieldEmpty, "Empty"}};
+void DrawFieldRoster(WidgetInfo&) {
+    const bool custom = ConfiguredMode() == Mode::CustomPresets;
+    ImGui::PushID("EEE Hyrule Field roster");
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##Enemies", "Hyrule Field Enemies", ImGuiComboFlags_HeightLarge)) {
         for (int index = 0; index < EEE_RandomizerVariantCount(); ++index) {
-            options.emplace(FieldFirstVariant + index, EEE_GetRandomizerVariant(index, nullptr, nullptr));
+            const auto variant = CatalogVariant(index);
+            bool selected = custom ? InCustomRoster(index, variant) : InFieldPreset(variant);
+            ImGui::PushID(index);
+            ImGui::BeginDisabled(!custom);
+            if (ImGui::Checkbox(variant.name, &selected)) {
+                CVarSetInteger(FieldRosterSetting(index).c_str(), selected);
+                CVarSave();
+            }
+            ImGui::EndDisabled();
+            ImGui::PopID();
         }
-        return options;
-    }();
-    for (int slot = 0; slot < ARRAY_COUNT(fieldChoices); ++slot) {
-        SohGui::mSohMenu->AddWidget(path, slot == 0 ? "EEE Hyrule Field Slot 1" : "EEE Hyrule Field Slot 2",
-                                   WIDGET_CVAR_COMBOBOX)
-            .CVar(FieldSlotSettings[slot])
-            .Options(UIWidgets::ComboboxOptions().DefaultIndex(FieldUsePreset).ComboMap(fieldOptions)
-                         .Tooltip(slot == 0 ? "Preset: Stalfos. Changes apply on the next adult Hyrule Field visit."
-                                            : "Preset: Wolfos. Changes apply on the next adult Hyrule Field visit."));
+        ImGui::EndCombo();
     }
-    SohGui::mSohMenu->AddWidget(path, "EEE Field Iron Knuckle", WIDGET_CVAR_CHECKBOX)
-        .CVar(IronKnuckleSetting)
-        .Options(UIWidgets::CheckboxOptions().DefaultValue(false)
-                     .Tooltip("One optional miniboss east of Lon Lon Ranch in adult Hyrule Field. "
-                              "It returns on a fresh field visit. Works independently of encounter density."));
+    if (!custom && ImGui::Button("Copy to Custom")) {
+        for (int index = 0; index < EEE_RandomizerVariantCount(); ++index) {
+            CVarSetInteger(FieldRosterSetting(index).c_str(), InFieldPreset(CatalogVariant(index)));
+        }
+        CVarSetInteger(ModeSetting, static_cast<int>(Mode::CustomPresets));
+        CVarSave();
+    }
+    ImGui::PopID();
+}
+
+void RegisterWidgets() {
+    WidgetPath path = {"Enhancements", "Extra Modes", SECTION_COLUMN_3};
+    static const std::map<int32_t, const char*> modes = {
+        {static_cast<int>(Mode::Disabled), "Disabled"},
+        {static_cast<int>(Mode::WorldPresets), "World Presets"},
+        {static_cast<int>(Mode::CustomPresets), "Custom Presets"},
+    };
+    const auto hideWhenDisabled = [](WidgetInfo& info) { info.isHidden = ConfiguredMode() == Mode::Disabled; };
+    SohGui::mSohMenu->AddWidget(path, "Expanded Enemy Encounters", WIDGET_CVAR_COMBOBOX)
+        .CVar(ModeSetting)
+        .Options(UIWidgets::ComboboxOptions().DefaultIndex(static_cast<int>(ConfiguredMode())).ComboMap(modes)
+                     .Tooltip("Adds enemies alongside the area's original encounters. "
+                              "Field difficulty and roster changes apply on the next visit."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Difficulty", WIDGET_CVAR_SLIDER_INT)
+        .CVar(DensitySetting)
+        .PreFunc(hideWhenDisabled)
+        .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxDifficulty).DefaultValue(1)
+                     .Format("%d")
+                     .Tooltip("Controls the number of enemy groups and unlocked boss sites. "
+                              "Hyrule Field starts with a pair at level 1 and plans up to ten extras at level 10."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Field Bosses", WIDGET_CVAR_CHECKBOX)
+        .CVar(FieldBossesSetting)
+        .PreFunc(hideWhenDisabled)
+        .Options(UIWidgets::CheckboxOptions().DefaultValue(FieldBossesEnabled())
+                     .Tooltip("Unlocks one site at levels 1–4, two at 5–8, and three at 9–10. "
+                              "Site eligibility is set when the Field visit starts."));
+    SohGui::mSohMenu->AddWidget(path, "Hyrule Field Enemies", WIDGET_CUSTOM)
+        .Options(UIWidgets::WidgetOptions())
+        .PreFunc(hideWhenDisabled)
+        .CustomFunction(DrawFieldRoster);
 }
 static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);
+}
+
+extern "C" s32 EEE_FieldBossShouldWake(Actor* actor, PlayState* play) {
+    if (play->sceneNum != SCENE_HYRULE_FIELD || actor->xzDistToPlayer > 200.0f ||
+        std::fabs(actor->yDistToPlayer) > 70.0f || play->transitionTrigger != TRANS_TRIGGER_OFF ||
+        play->transitionMode != TRANS_MODE_OFF || play->csCtx.state != CS_STATE_IDLE) {
+        return false;
+    }
+    const bool isFieldBoss = std::any_of(std::begin(fieldVisit.bosses), std::end(fieldVisit.bosses),
+                                        [&](const FieldBossState& boss) { return boss.actor == actor; });
+    Player* player = GET_PLAYER(play);
+    if (!isFieldBoss || player == nullptr || (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0) {
+        return false;
+    }
+    Vec3f from = actor->world.pos;
+    Vec3f to = player->actor.world.pos;
+    from.y += 60.0f;
+    to.y += 45.0f;
+    Vec3f hit{};
+    CollisionPoly* poly = nullptr;
+    return !BgCheck_AnyLineTest2(&play->colCtx, &from, &to, &hit, &poly, true, true, true, false);
 }
 
 extern "C" s32 EEE_LocalSmokeMode() {

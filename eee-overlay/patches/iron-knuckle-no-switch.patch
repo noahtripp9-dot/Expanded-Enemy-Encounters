@@ -1,7 +1,21 @@
 diff --git a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
 --- a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
 +++ b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
-@@ -1451,7 +1451,7 @@ void EnIk_Init(Actor* thisx, PlayState* play) {
+@@ -14,1 +14,3 @@
++extern s32 EEE_FieldBossShouldWake(Actor* actor, PlayState* play);
++
+ #define FLAGS ACTOR_FLAG_UPDATE_CULLING_DISABLED
+@@ -309,7 +311,9 @@
+         if (!CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
+             func_800F5ACC(NA_BGM_MINI_BOSS);
+         }
++    } else if (this->skelAnime.playSpeed == 0.0f && EEE_FieldBossShouldWake(&this->actor, play)) {
++        this->skelAnime.playSpeed = 1.0f;
+     }
+     if (this->skelAnime.curFrame == 5.0f) {
+         Audio_PlayActorSound2(&this->actor, NA_SE_EN_IRONNACK_WAKEUP);
+     }
+@@ -1451,7 +1455,7 @@ void EnIk_Init(Actor* thisx, PlayState* play) {
      s32 flag = this->actor.params & 0xFF00;
  
      if (((this->actor.params & 0xFF) == 0 && (Flags_GetEventChkInf(EVENTCHKINF_FINISHED_NABOORU_BATTLE))) ||

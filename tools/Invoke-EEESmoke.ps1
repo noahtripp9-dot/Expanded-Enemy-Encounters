@@ -37,8 +37,10 @@ try {
         $enhancements.RandomizedEnemies = 0
         $enhancements.RandomizedEnemySizes = 0
         $encounters = $enhancements.ExpandedEnemyEncounters
-        $encounters.Enabled = [int]($case -ne 'disabled')
-        $encounters.Density = if ($case -eq 'field-max') { 4 } else { 1 }
+        $encounters.Mode = [int]($case -ne 'disabled')
+        $encounters.Enabled = $encounters.Mode
+        $encounters.Density = if ($case -eq 'field-max') { 10 } else { 1 }
+        $encounters.FieldBosses = 0
         $encounters.FieldIronKnuckle = 0
         if ($settings.CVars.Contains('gDeveloperTools')) { $settings.CVars.gDeveloperTools.DebugEnabled = 0 }
         $settings | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $config -Encoding utf8NoBOM
