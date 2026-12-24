@@ -27,7 +27,7 @@
 +    s32 bgId;
 +    f32 y;
 +    pos.y += 600.0f;
-+    y = BgCheck_EntityRaycastFloor4(&play->colCtx, &poly, &bgId, &pos, &this->actor);
++    y = BgCheck_EntityRaycastFloor4(&play->colCtx, &poly, &bgId, &this->actor, &pos);
 +    return y > BGCHECK_Y_MIN && bgId == BGCHECK_SCENE ? y : fallback;
 +}
 +
@@ -50,7 +50,7 @@
 +    ++this->work[BFD_VAR_TIMER];
 +    ++this->work[BFD_MOVE_TIMER];
 +    if (phase == 0 || phase == 3) {
-+        if (sX2Clock == 1 && player->actor.xzDistToPlayer >= 0.0f) {
++        if (sX2Clock == 1) {
 +            Camera* main = Play_GetCamera(play, MAIN_CAM);
 +            if (Play_GetActiveCamId(play) == MAIN_CAM) {
 +                sX2Camera = Play_CreateSubCamera(play);
