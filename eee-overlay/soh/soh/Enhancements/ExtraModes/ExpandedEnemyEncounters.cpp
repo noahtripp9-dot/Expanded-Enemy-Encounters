@@ -91,7 +91,7 @@ const SmokeCase* ActiveSmokeCase() {
     return selected;
 }
 
-Actor* smokeActors[EEE::MaxDifficulty]{};
+Actor* smokeActors[EEE::MaxFieldResidents]{};
 
 constexpr char EnabledSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Enabled");
 constexpr char ModeSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Mode");
@@ -122,57 +122,45 @@ constexpr EnemyVariant TorchSlug{"Torch Slug", ACTOR_EN_BW, 0, 0};
 constexpr EnemyVariant Guay{"Guay", ACTOR_EN_CROW, 0, 0};
 constexpr EnemyVariant Keese{"Keese", ACTOR_EN_FIREFLY, 2, 2};
 constexpr EnemyVariant DekuBaba{"Deku Baba", ACTOR_EN_DEKUBABA, 0, 0};
-constexpr EnemyVariant FieldPreset[] = {Stalfos, Wolfos, RedTektite, Guay, Keese};
-// The first group can meet Link at any entrance. Later World Preset groups use these areas.
-constexpr Vec3f FieldGroupZones[] = {{}, {-250.0f, 0.0f, 1700.0f}, {2150.0f, 381.0f, 4800.0f},
-                                     {-4800.0f, -141.0f, 9300.0f}};
-static_assert(ARRAY_COUNT(FieldGroupZones) == EEE::MaxFieldGroups);
-
-struct FieldBossSite {
-    const char* name;
-    Vec3f position;
-    s16 params;
-};
-
-// Non-story Iron Knuckles with the engine's 0xFF no-switch sentinel.
-constexpr FieldBossSite FieldBossSites[] = {
-    {"east of Lon Lon Ranch", {-850.0f, 180.0f, 5700.0f}, -255},
-    {"northern plain", {1000.0f, 1.0f, 2200.0f}, -254},
-    {"western lowlands", {-4300.0f, -300.0f, 1850.0f}, -253},
-};
-
 struct FieldMember {
+    const EEE::FieldSite* site = nullptr;
     EnemyVariant variant{};
     s16 height = 0;
-    bool spawned = false;
-};
-
-struct FieldGroup {
-    Vec3f center{};
-    int attempts = 0;
-    bool started = false;
-};
-
-struct FieldBossState {
     Actor* actor = nullptr;
+    Vec3f assigned{};
+    int attempts = 0;
+    int cooldown = 0;
+    int pursuitMemory = 0;
+    bool commander = false;
     bool spawned = false;
+    bool defeated = false;
+    bool retired = false;
+    bool drawn = false;
 };
 
 struct FieldVisit {
-    Mode mode = Mode::Disabled;
-    int difficulty = 1;
+    int difficulty = 5;
     int count = 0;
-    int wait = EEE::VisitBudget::Delay;
     int attempts = 0;
     int bossCount = 0;
-    int nextGroup = 0;
     bool prepared = false;
-    FieldMember members[EEE::MaxDifficulty]{};
-    FieldGroup groups[EEE::MaxFieldGroups]{};
-    FieldBossState bosses[ARRAY_COUNT(FieldBossSites)]{};
+    unsigned int frames = 0;
+    FieldMember members[EEE::MaxFieldResidents + EEE::MaxFieldBosses]{};
 };
 
 FieldVisit fieldVisit;
+FieldMember* pendingResident = nullptr;
+
+FieldMember* FindResident(Actor* actor) {
+    if (actor != nullptr && fieldVisit.prepared) {
+        for (auto& member : fieldVisit.members) {
+            if (member.actor == actor) {
+                return &member;
+            }
+        }
+    }
+    return nullptr;
+}
 unsigned int customRosterCursor = 0;
 constexpr int GuayCap = 2;
 constexpr int TrailCapPerSpecies = 2;
@@ -205,8 +193,8 @@ struct TrackedGuay {
     Actor* actor = nullptr;
     bool defeated = false;
 };
-TrackedGuay regionalGuays[EEE::MaxDifficulty];
-Actor* pursuitExtras[EEE::MaxDifficulty]{};
+TrackedGuay regionalGuays[EEE::MaxFieldResidents];
+Actor* pursuitExtras[EEE::MaxFieldResidents]{};
 
 EnemyVariant CatalogVariant(int index) {
     EnemyVariant variant{};
@@ -237,9 +225,12 @@ std::string FieldRosterSetting(int index) {
 }
 
 bool InFieldPreset(const EnemyVariant& variant) {
-    return std::any_of(std::begin(FieldPreset), std::end(FieldPreset), [&](const EnemyVariant& entry) {
-        return variant.actor == entry.actor && variant.catalogParams == entry.catalogParams;
-    });
+    for (const auto& site : EEE::Residents) {
+        if (std::strcmp(variant.name, EEE::Catalog[site.variant].name) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool InCustomRoster(int index, const EnemyVariant& variant) {
@@ -291,7 +282,8 @@ void ResetVisit() {
     for (auto& extra : pursuitExtras) {
         extra = nullptr;
     }
-    fieldVisit = {};
+    pendingResident = nullptr;
+    fieldVisit = FieldVisit{};
     for (auto& guay : regionalGuays) {
         guay = {};
     }
@@ -477,32 +469,6 @@ bool FieldBossesEnabled() {
     return CVarGetInteger(FieldBossesSetting, CVarGetInteger(LegacyIronKnuckleSetting, 0)) != 0;
 }
 
-bool UpdateFieldBosses(PlayState* play, const Vec3f& origin) {
-    if (play->gameplayFrames % 20 != 0 || !FieldBossesEnabled()) {
-        return false;
-    }
-    for (int index = 0; index < fieldVisit.bossCount; ++index) {
-        const auto& site = FieldBossSites[index];
-        auto& state = fieldVisit.bosses[index];
-        const float distance = DistanceXZSquared(origin, site.position);
-        if (state.spawned || distance < 230.0f * 230.0f || distance > 1500.0f * 1500.0f) {
-            continue;
-        }
-        Vec3f pos = site.position;
-        if (!BossSiteClear(play, pos)) {
-            continue;
-        }
-        state.actor = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_IK, pos.x, pos.y, pos.z, 0, 0, 0, site.params);
-        if (state.actor != nullptr) {
-            state.spawned = true;
-            SPDLOG_INFO("[EEE miniboss] Iron Knuckle spawned {} at site {}", site.name, index + 1);
-            // Let initialization move it into the enemy list before attempting another spawn.
-            return true;
-        }
-    }
-    return false;
-}
-
 void TrackExtra(PlayState* play, Actor* extra, const EnemyVariant& variant) {
     if (extra == nullptr) {
         return;
@@ -537,128 +503,249 @@ void TrackExtra(PlayState* play, Actor* extra, const EnemyVariant& variant) {
 
 void PrepareFieldVisit(PlayState* play, int room, Mode mode) {
     fieldVisit.prepared = true;
-    fieldVisit.mode = mode;
-    fieldVisit.difficulty = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 1));
-    fieldVisit.bossCount = FieldBossesEnabled() ? EEE::FieldBossCount(fieldVisit.difficulty) : 0;
-    std::vector<FieldMember> roster;
-    const auto addEligible = [&](const EnemyVariant& variant) {
-        s16 height;
-        if (EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum, room, &height)) {
-            roster.push_back({variant, height});
-        } else {
-            SPDLOG_INFO("[EEE field] {} is incompatible with this scene", variant.name);
+    fieldVisit.difficulty = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5));
+    if (EEE_RandomizerVariantCount() != ARRAY_COUNT(EEE::Catalog)) {
+        SPDLOG_ERROR("[EEE field] Unexpected catalog size");
+        return;
+    }
+    std::vector<int> pool;
+    for (int i = 0; i < EEE_RandomizerVariantCount(); ++i) {
+        const auto variant = CatalogVariant(i);
+        if (std::strcmp(variant.name, EEE::Catalog[i].name) != 0) {
+            SPDLOG_ERROR("[EEE field] Catalog mismatch at {}", i);
+            return;
         }
-    };
-    if (mode == Mode::WorldPresets) {
-        for (const auto& variant : FieldPreset) {
-            addEligible(variant);
-        }
-    } else {
-        for (int index = 0; index < EEE_RandomizerVariantCount(); ++index) {
-            const auto variant = CatalogVariant(index);
-            if (InCustomRoster(index, variant)) {
-                addEligible(variant);
+        if (mode == Mode::CustomPresets && InCustomRoster(i, variant)) {
+            s16 height;
+            if (EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum, room, &height)) {
+                pool.push_back(i);
+            } else {
+                SPDLOG_WARN("[EEE field] {} incompatible with this area", variant.name);
             }
         }
-        // A stable shuffle lets fresh visits rotate through the whole pool, including any remainder.
-        std::mt19937 random(static_cast<unsigned int>(gSaveContext.ship.stats.fileCreatedAt));
-        std::shuffle(roster.begin(), roster.end(), random);
     }
-
-    if (!roster.empty()) {
-        fieldVisit.count = EEE::FieldEnemyTarget(fieldVisit.difficulty);
-        const auto start = mode == Mode::CustomPresets ? customRosterCursor % roster.size() : 0;
-        for (int member = 0; member < fieldVisit.count; ++member) {
-            fieldVisit.members[member] = roster[(start + member) % roster.size()];
+    const auto plan = [&](int slot, const EEE::FieldSite& site, int variantIndex, bool commander) {
+        auto& member = fieldVisit.members[slot];
+        member.variant = CatalogVariant(variantIndex);
+        if (!EEE_ResolveRandomizerVariant(member.variant.actor, member.variant.catalogParams, play->sceneNum,
+                                          room, &member.height)) {
+            SPDLOG_WARN("[EEE field] Skipping incompatible {}", member.variant.name);
+            return;
         }
-        if (mode == Mode::CustomPresets) {
+        member.site = &site;
+        member.commander = commander;
+        member.assigned = {static_cast<float>(site.x), static_cast<float>(site.y), static_cast<float>(site.z)};
+    };
+    const bool custom = mode == Mode::CustomPresets;
+    const int poolSize = static_cast<int>(pool.size());
+    if (custom) {
+        std::mt19937 random(static_cast<unsigned int>(gSaveContext.ship.stats.fileCreatedAt));
+        std::shuffle(pool.begin(), pool.end(), random);
+    }
+    if (!custom || poolSize > 0) {
+        fieldVisit.count = EEE::FieldEnemyTarget(fieldVisit.difficulty);
+        for (int i = 0; i < fieldVisit.count; ++i) {
+            const auto& site = EEE::Residents[i];
+            const int variant = custom ? pool[EEE::CustomIndex(customRosterCursor % poolSize, i, poolSize)]
+                                       : site.variant;
+            plan(i, site, variant, false);
+        }
+        if (custom) {
             customRosterCursor += fieldVisit.count;
         }
     }
-    SPDLOG_INFO("[EEE field] Visit planned: level {}, {} extras from {} variants, {} boss sites",
-                fieldVisit.difficulty, fieldVisit.count, roster.size(), fieldVisit.bossCount);
+    fieldVisit.bossCount = FieldBossesEnabled() ? EEE::FieldBossCount(fieldVisit.difficulty) : 0;
+    for (int i = 0; i < fieldVisit.bossCount; ++i) {
+        const auto& site = EEE::Commanders[i];
+        plan(EEE::MaxFieldResidents + i, site, site.variant, true);
+    }
+    SPDLOG_INFO("[EEE field] Prototype 12 level {}: {} residents, {} commanders, custom={}",
+                fieldVisit.difficulty, fieldVisit.count, fieldVisit.bossCount, custom);
 }
 
-bool FieldGroupInRange(int index, const Vec3f& origin) {
-    const auto& group = fieldVisit.groups[index];
-    if (group.started) {
-        return DistanceXZSquared(origin, group.center) <= 700.0f * 700.0f;
+// Account for distant residents separately from nearby fighters. Leave headroom for native
+// enemies, Link's effects, arrows and spawned children. Never evict a live actor to make room.
+bool FieldCapacity(PlayState* play, const FieldMember& member, const Vec3f& origin) {
+    const auto sword = [](int id) {
+        return id == ACTOR_EN_TEST || id == ACTOR_EN_GELDB || id == ACTOR_EN_IK || id == ACTOR_EN_ZF;
+    };
+    int total = 0;
+    int swords = 0;
+    int nearby = 0;
+    for (int i = 0; i < ACTORCAT_MAX; ++i) {
+        const auto& list = play->actorCtx.actorLists[i];
+        total += list.length;
+        for (Actor* a = list.head; a != nullptr; a = a->next) {
+            swords += sword(a->id);
+            if (i == ACTORCAT_ENEMY && DistanceXZSquared(a->world.pos, origin) < 1400.0f * 1400.0f) {
+                ++nearby;
+            }
+        }
     }
-    if (index != 0 && fieldVisit.mode == Mode::WorldPresets &&
-        DistanceXZSquared(origin, FieldGroupZones[index]) > 1550.0f * 1550.0f) {
+    return total < 180 && play->actorCtx.actorLists[ACTORCAT_ENEMY].length < 30 && nearby < 16 &&
+           (!sword(member.variant.actor) || swords < 20);
+}
+
+bool ResidentSiteClear(PlayState* play, FieldMember& member, Vec3f& pos) {
+    if (!BossSiteClear(play, pos)) {
         return false;
     }
-    for (const auto& previous : fieldVisit.groups) {
-        if (previous.started && DistanceXZSquared(origin, previous.center) < 850.0f * 850.0f) {
+    const auto& variant = member.variant;
+    const bool heavy = (variant.actor == ACTOR_EN_MB && variant.params == 0) ||
+                       (variant.actor == ACTOR_EN_PEEHAT && variant.params == -1);
+    if (heavy) {
+        constexpr int ring[][2] = {{180,0}, {-180,0}, {0,180}, {0,-180}, {127,127},
+                                   {127,-127}, {-127,127}, {-127,-127}};
+        for (const auto& delta : ring) {
+            Vec3f edge{pos.x + delta[0], pos.y, pos.z + delta[1]};
+            if (!GroundAt(play, edge.x, edge.z, pos.y, edge.y)) {
+                return false;
+            }
+            Vec3f start{pos.x, pos.y + 65, pos.z};
+            edge.y += 65;
+            Vec3f hit{};
+            CollisionPoly* poly = nullptr;
+            if (BgCheck_AnyLineTest2(&play->colCtx, &start, &edge, &hit, &poly, true, true, true, false)) {
+                return false;
+            }
+        }
+    }
+    if (member.height > 0) {
+        Vec3f start{pos.x, pos.y + 15.0f, pos.z};
+        Vec3f hit{};
+        CollisionPoly* poly = nullptr;
+        pos.y += member.height;
+        if (BgCheck_AnyLineTest2(&play->colCtx, &start, &pos, &hit, &poly, true, true, true, false) ||
+            BgCheck_SphVsFirstPoly(&play->colCtx, &pos, 40.0f)) {
             return false;
         }
     }
     return true;
 }
 
+void CheckResident(FieldMember& member, PlayState* play) {
+    Actor* actor = member.actor;
+    if (actor == nullptr || actor->init != nullptr || member.retired) {
+        return;
+    }
+    if (!member.spawned) {
+        // Specialized actors may have native vertical offsets, but must stay at their assigned XZ.
+        if (actor->update == nullptr || DistanceXZSquared(member.assigned, actor->world.pos) > 100.0f * 100.0f) {
+            SPDLOG_WARN("[EEE field] {} failed initialization or moved outside {}",
+                        member.variant.name, member.site->territory);
+            member.retired = true;
+            if (actor->update != nullptr) {
+                Actor_Kill(actor);
+            }
+            return;
+        }
+        if (member.commander && actor->id != ACTOR_EN_IK) {
+            actor->colChkInfo.health += 6;
+        }
+        if (actor->id == ACTOR_EN_FIREFLY && actor->targetMode == 2) {
+            actor->targetMode = 3;
+        }
+        if (actor->uncullZoneForward < 1800.0f) {
+            actor->uncullZoneForward = 1800.0f;
+        }
+        member.spawned = true;
+        TrackExtra(play, actor, member.variant);
+        SPDLOG_INFO("[EEE field] {} {} initialized at {} ({}, {}, {})",
+                    member.commander ? "Commander" : "Resident", member.variant.name,
+                    member.site->territory, actor->world.pos.x, actor->world.pos.y, actor->world.pos.z);
+    }
+    if (!member.drawn && actor->isDrawn) {
+        member.drawn = true;
+        SPDLOG_INFO("[EEE field] First draw pass for {} at {}", member.variant.name, member.site->territory);
+    }
+}
+
 void UpdateField(PlayState* play, int room, Mode mode) {
     Player* player = GET_PLAYER(play);
     if (player == nullptr || play->csCtx.state != CS_STATE_IDLE ||
-        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, room) || !CanAddEnemy(play)) {
-        return;
-    }
-    const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
-    const Actor* anchor = mounted ? player->rideActor : &player->actor;
-    if (anchor == nullptr || (anchor->bgCheckFlags & 1) == 0) {
-        return;
-    }
-    Vec3f origin = anchor->world.pos;
-    if (!GroundAt(play, origin.x, origin.z, origin.y, origin.y)) {
+        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, room)) {
         return;
     }
     if (!fieldVisit.prepared) {
         PrepareFieldVisit(play, room, mode);
     }
-    if (UpdateFieldBosses(play, origin)) {
-        return;
-    }
-    if (fieldVisit.wait > 0) {
-        --fieldVisit.wait;
-        return;
-    }
-
-    for (int offset = 0; offset < EEE::MaxFieldGroups; ++offset) {
-        const int groupIndex = (fieldVisit.nextGroup + offset) % EEE::MaxFieldGroups;
-        int pending[3];
-        int count = 0;
-        for (int member = 0; member < fieldVisit.count; ++member) {
-            if (EEE::FieldGroupForMember(member) == groupIndex && !fieldVisit.members[member].spawned) {
-                pending[count++] = member;
-            }
-        }
-        if (count == 0 || !FieldGroupInRange(groupIndex, origin)) {
+    const Vec3f origin = player->actor.world.pos;
+    const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
+    FieldMember* candidates[EEE::MaxFieldResidents + EEE::MaxFieldBosses]{};
+    int count = 0;
+    for (auto& member : fieldVisit.members) {
+        if (member.site == nullptr || member.retired || member.defeated) {
             continue;
         }
-
-        auto& group = fieldVisit.groups[groupIndex];
-        const int attempt = group.attempts++;
-        ++fieldVisit.attempts;
-        fieldVisit.nextGroup = (groupIndex + 1) % EEE::MaxFieldGroups;
-        fieldVisit.wait = EEE::VisitBudget::RetryDelay;
-        auto& member = fieldVisit.members[pending[attempt % count]];
-        Vec3f pos{};
-        if (!FindFieldPosition(play, origin, member.variant, member.height, attempt, pos)) {
-            return;
-        }
-        const auto& variant = member.variant;
-        Actor* extra = Actor_Spawn(&play->actorCtx, play, variant.actor, pos.x, pos.y, pos.z, 0, 0, 0, variant.params);
-        if (extra != nullptr) {
-            TrackExtra(play, extra, variant);
-            member.spawned = true;
-            if (!group.started) {
-                group.started = true;
-                group.center = origin;
+        if (member.actor != nullptr) {
+            CheckResident(member, play);
+            if (member.spawned && (play->state.input[0].press.button & BTN_Z) &&
+                member.actor->xzDistToPlayer < 700.0f) {
+                Actor* actor = member.actor;
+                Vec3f hit{};
+                CollisionPoly* poly = nullptr;
+                const bool blocked = BgCheck_AnyLineTest2(&play->colCtx, &player->actor.focus.pos,
+                    &actor->focus.pos, &hit, &poly, true, true, true, false);
+                SPDLOG_INFO("[EEE target] {} range={} dy={} focus={} mode={} attention={} blocked={} locked={}",
+                            member.variant.name, actor->xzDistToPlayer, actor->yDistToPlayer,
+                            actor->focus.pos.y - actor->world.pos.y, static_cast<int>(actor->targetMode),
+                            (actor->flags & ACTOR_FLAG_ATTENTION_ENABLED) != 0, blocked, player->focusActor == actor);
             }
-            SPDLOG_INFO("[EEE field] {} spawned in group {}; mounted={}", variant.name, groupIndex + 1, mounted);
-        } else if (attempt == 0) {
-            SPDLOG_INFO("[EEE field] {} actor spawn returned null for group {}", variant.name, groupIndex + 1);
+            continue;
         }
-        return;
+        if (member.spawned || member.attempts >= 8) {
+            continue;
+        }
+        if (member.cooldown > 0) {
+            --member.cooldown;
+            continue;
+        }
+        const bool pack = member.variant.actor == ACTOR_EN_WF;
+        const float radius = pack ? 950.0f : (mounted ? 4800.0f : 3600.0f);
+        const float dist = DistanceXZSquared(origin, member.assigned);
+        // Preload outside the draw range. Skip a missed window instead of popping in nearby.
+        if (dist > radius * radius || (!pack && (dist < 260.0f * 260.0f ||
+            (fieldVisit.frames > 8 && dist < 1900.0f * 1900.0f)))) {
+            continue;
+        }
+        candidates[count++] = &member;
+    }
+    ++fieldVisit.frames;
+    std::sort(candidates, candidates + count, [&](const FieldMember* a, const FieldMember* b) {
+        return DistanceXZSquared(a->assigned, origin) < DistanceXZSquared(b->assigned, origin);
+    });
+    int created = 0;
+    for (int i = 0; i < count && created < 4; ++i) {
+        auto& member = *candidates[i];
+        if (!FieldCapacity(play, member, origin)) {
+            continue;
+        }
+        ++fieldVisit.attempts;
+        ++member.attempts;
+        member.cooldown = 5;
+        const auto& variant = member.variant;
+        Vec3f pos = member.assigned;
+        // Only the two Wolfos variants may emerge around Link inside a hunting territory.
+        const bool pack = variant.actor == ACTOR_EN_WF;
+        if (pack ? !FindFieldPosition(play, origin, variant, 0.0f, member.attempts + i, pos)
+                 : !ResidentSiteClear(play, member, pos)) {
+            if (member.attempts == 8) {
+                SPDLOG_WARN("[EEE field] Unsafe site for {} at {}", variant.name, member.site->territory);
+            }
+            continue;
+        }
+        member.assigned = pos;
+        pendingResident = &member;
+        Actor* extra = Actor_Spawn(&play->actorCtx, play, variant.actor, pos.x, pos.y, pos.z, 0,
+                                   static_cast<s16>(member.site->yaw), 0, variant.params);
+        pendingResident = nullptr;
+        if (extra == nullptr) {
+            member.assigned.y -= member.height;
+            SPDLOG_WARN("[EEE field] Allocation failed for {} at {}", variant.name, member.site->territory);
+            continue;
+        }
+        ++created;
+        CheckResident(member, play);
     }
 }
 
@@ -1040,15 +1127,15 @@ void UpdateLocalSmoke() {
     const int primary = field ? fieldVisit.members[0].spawned : budget.Spawned(EEE::SpawnSlot::Primary);
     const int secondary = field ? fieldVisit.members[1].spawned : budget.Spawned(EEE::SpawnSlot::Secondary);
     if (field && std::strcmp(test.name, "field-max") == 0 && fieldVisit.prepared &&
-        fieldVisit.count != EEE::MaxDifficulty) {
+        fieldVisit.count != EEE::MaxFieldResidents) {
         finished = true;
-        SPDLOG_ERROR("[EEE smoke] FAIL field-max: expected {} planned extras, got {}", EEE::MaxDifficulty,
+        SPDLOG_ERROR("[EEE smoke] FAIL field-max: expected {} planned extras, got {}", EEE::MaxFieldResidents,
                      fieldVisit.count);
         return;
     }
     if (test.primary == 0 && stableFrames >= 240) {
         finished = true;
-        if (fieldVisit.count == 0 && !fieldVisit.bosses[0].spawned) {
+        if (fieldVisit.count == 0 && fieldVisit.bossCount == 0) {
             SPDLOG_INFO("[EEE smoke] PASS disabled field: no extras");
         } else {
             SPDLOG_ERROR("[EEE smoke] FAIL disabled field spawned extras");
@@ -1097,9 +1184,10 @@ void RegisterHooks() {
                 guay.defeated = true;
             }
         }
-        for (int index = 0; index < ARRAY_COUNT(fieldVisit.bosses); ++index) {
-            if (fieldVisit.bosses[index].actor == defeated) {
-                SPDLOG_INFO("[EEE miniboss] Iron Knuckle defeated {}", FieldBossSites[index].name);
+        for (auto& member : fieldVisit.members) {
+            if (member.actor != nullptr && member.actor == defeated) {
+                member.defeated = true;
+                SPDLOG_INFO("[EEE field] {} defeated at {}", member.variant.name, member.site->territory);
             }
         }
         for (auto* stalfos : dungeonStalfos) {
@@ -1126,9 +1214,12 @@ void RegisterHooks() {
                 guay = {};
             }
         }
-        for (auto& boss : fieldVisit.bosses) {
-            if (boss.actor == destroyed) {
-                boss.actor = nullptr;
+        for (auto& member : fieldVisit.members) {
+            if (member.actor != nullptr && member.actor == destroyed) {
+                SPDLOG_INFO("[EEE field] {} removed at {} initialized={} drew={} defeated={}",
+                            member.variant.name, member.site->territory, member.spawned, member.drawn, member.defeated);
+                member.actor = nullptr;
+                member.retired = true;
             }
         }
         if (chestTrial.extra == destroyed) {
@@ -1173,6 +1264,9 @@ void DrawFieldRoster(WidgetInfo&) {
         CVarSetInteger(ModeSetting, static_cast<int>(Mode::CustomPresets));
         CVarSave();
     }
+    const int level = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5));
+    ImGui::TextDisabled("%s | up to %d residents + %d bosses", custom ? "Custom" : "Regional formations",
+                        EEE::FieldEnemyTarget(level), FieldBossesEnabled() ? EEE::FieldBossCount(level) : 0);
     ImGui::PopID();
 }
 
@@ -1192,15 +1286,15 @@ void RegisterWidgets() {
     SohGui::mSohMenu->AddWidget(path, "EEE Difficulty", WIDGET_CVAR_SLIDER_INT)
         .CVar(DensitySetting)
         .PreFunc(hideWhenDisabled)
-        .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxDifficulty).DefaultValue(1)
-                     .Format("%d")
-                     .Tooltip("Controls the number of enemy groups and unlocked boss sites. "
-                              "Hyrule Field starts with a pair at level 1 and plans up to ten extras at level 10."));
+        .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxDifficulty).DefaultValue(5)
+                     .Format("%d / 10")
+                     .Tooltip("Level 5 is the standard Field experience. Levels 1–10 plan 2–20 residents "
+                              "in fixed territories. Custom uses the same positions with your selected roster."));
     SohGui::mSohMenu->AddWidget(path, "EEE Field Bosses", WIDGET_CVAR_CHECKBOX)
         .CVar(FieldBossesSetting)
         .PreFunc(hideWhenDisabled)
         .Options(UIWidgets::CheckboxOptions().DefaultValue(FieldBossesEnabled())
-                     .Tooltip("Unlocks one site at levels 1–4, two at 5–8, and three at 9–10. "
+                     .Tooltip("Unlocks one site at levels 1–4, three at 5–8, and five at 9–10. "
                               "Site eligibility is set when the Field visit starts."));
     SohGui::mSohMenu->AddWidget(path, "Hyrule Field Enemies", WIDGET_CUSTOM)
         .Options(UIWidgets::WidgetOptions())
@@ -1211,14 +1305,63 @@ static RegisterShipInitFunc init(RegisterHooks);
 static RegisterMenuInitFunc menu(RegisterWidgets);
 }
 
+// Actor_Spawn calls this once immediately before Actor_Init. Consume the request before
+// an initializer can create children. The slot also survives a deferred object load.
+extern "C" void EEE_BindFieldActor(Actor* actor) {
+    if (pendingResident != nullptr && pendingResident->variant.actor == actor->id &&
+        pendingResident->variant.params == actor->params) {
+        pendingResident->actor = actor;
+        pendingResident = nullptr;
+    }
+}
+
+extern "C" s32 EEE_IsFieldResident(Actor* actor) {
+    return FindResident(actor) != nullptr;
+}
+
+// Called only from idle states. Native attack selection, hit reactions and recovery
+// remain in control of combat. Briefly keep pursuing after sight is lost.
+extern "C" s32 EEE_FieldWaiting(Actor* actor, PlayState* play) {
+    auto* member = FindResident(actor);
+    if (member == nullptr) {
+        return false;
+    }
+    if (member->pursuitMemory > 0) {
+        --member->pursuitMemory;
+        if (actor->xzDistToPlayer < 1500.0f) {
+            return false;
+        }
+    }
+    const float alert = member->commander ? 550.0f : 850.0f;
+    if (actor->xzDistToPlayer > alert || std::fabs(actor->yDistToPlayer) > 230.0f ||
+        play->csCtx.state != CS_STATE_IDLE || play->transitionTrigger != TRANS_TRIGGER_OFF) {
+        return true;
+    }
+    Player* player = GET_PLAYER(play);
+    if (player == nullptr) {
+        return true;
+    }
+    Vec3f from = actor->world.pos;
+    Vec3f to = player->actor.world.pos;
+    from.y += 50.0f;
+    to.y += 45.0f;
+    Vec3f hit{};
+    CollisionPoly* poly = nullptr;
+    if (BgCheck_AnyLineTest2(&play->colCtx, &from, &to, &hit, &poly, true, true, true, false)) {
+        return true;
+    }
+    member->pursuitMemory = 100;
+    return false;
+}
+
 extern "C" s32 EEE_FieldBossShouldWake(Actor* actor, PlayState* play) {
     if (play->sceneNum != SCENE_HYRULE_FIELD || actor->xzDistToPlayer > 200.0f ||
         std::fabs(actor->yDistToPlayer) > 70.0f || play->transitionTrigger != TRANS_TRIGGER_OFF ||
         play->transitionMode != TRANS_MODE_OFF || play->csCtx.state != CS_STATE_IDLE) {
         return false;
     }
-    const bool isFieldBoss = std::any_of(std::begin(fieldVisit.bosses), std::end(fieldVisit.bosses),
-                                        [&](const FieldBossState& boss) { return boss.actor == actor; });
+    const auto* resident = FindResident(actor);
+    const bool isFieldBoss = resident != nullptr;
     Player* player = GET_PLAYER(play);
     if (!isFieldBoss || player == nullptr || (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0) {
         return false;

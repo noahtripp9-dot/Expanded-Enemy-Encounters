@@ -1,4 +1,4 @@
-name: EEE Development - Prototype 11 Windows
+name: EEE Development - Prototype 12 Windows
 on:
   workflow_dispatch:
   push:
@@ -44,6 +44,16 @@ jobs:
         set -eu
         g++ -std=c++17 -Wall -Wextra -Werror -Ieee-source/eee-overlay/soh/soh/Enhancements/ExtraModes eee-source/tests/eee-visit-test.cpp -o /tmp/eee-visit-test
         /tmp/eee-visit-test
+        git apply --check --ignore-space-change eee-source/eee-overlay/patches/field-residents.patch
+        python3 - <<'PY'
+        from pathlib import Path
+        import re
+        root = Path("soh/soh/Enhancements/ExtraModes")
+        pinned = (root / "EnemyRandomizer.cpp").read_text()
+        roster = re.findall(r'^\s*\{ CVAR_ENHANCEMENT\("RandomizedEnemyList\.[^"]+"\),\s*"([^"]+)"', pinned, re.M)
+        policy = (Path("eee-source/eee-overlay") / root / "ExpandedEnemyEncountersPolicy.h").read_text()
+        assert roster == re.findall(r'\{"([^"]+)", Role::', policy), "EEE catalog order changed"
+        PY
     - name: Upload EEE source overlay
       uses: actions/upload-artifact@v7
       with:
@@ -155,7 +165,7 @@ jobs:
           test -s "eee-overlay/$p"
           cp "eee-overlay/$p" "$p"
         done
-        git apply --ignore-space-change eee-overlay/patches/iron-knuckle-no-switch.patch eee-overlay/patches/trail-extra-pursuit.patch eee-overlay/patches/share-randomizer-compatibility.patch eee-overlay/patches/local-smoke-startup.patch eee-overlay/patches/local-smoke-walking.patch
+        git apply --ignore-space-change eee-overlay/patches/field-residents.patch eee-overlay/patches/iron-knuckle-no-switch.patch eee-overlay/patches/trail-extra-pursuit.patch eee-overlay/patches/share-randomizer-compatibility.patch eee-overlay/patches/local-smoke-startup.patch eee-overlay/patches/local-smoke-walking.patch
         git status --short
     - name: Configure Developer Command Prompt
       uses: ilammy/msvc-dev-cmd@v1
@@ -258,7 +268,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: eee-prototype-11-cache-stats
+        name: eee-prototype-12-cache-stats
         path: |
           cache-stats.json
           cache-write-diagnostics.json
@@ -275,7 +285,7 @@ jobs:
     - name: Upload build
       uses: actions/upload-artifact@v7
       with:
-        name: soh-windows-eee-prototype-11
+        name: soh-windows-eee-prototype-12
         path: soh-windows
         retention-days: 7
         overwrite: true
