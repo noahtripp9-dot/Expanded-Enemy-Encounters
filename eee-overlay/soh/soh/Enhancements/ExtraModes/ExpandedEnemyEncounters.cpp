@@ -939,13 +939,13 @@ void UpdateDragon(PlayState* play) {
     }
     ++dragonAttempts;
     if (!BossSiteClear(play, site)) {
-        SPDLOG_WARN("[EEE X1] Castle road placement blocked, attempt {}", dragonAttempts);
+        SPDLOG_WARN("[EEE X2] Castle road placement blocked, attempt {}", dragonAttempts);
         return;
     }
-    Actor* boss = Actor_Spawn(&play->actorCtx, play, ACTOR_BOSS_FD2, site.x, site.y, site.z, 0,
-                              static_cast<s16>(0x7FFF), 0, 0x5841);
+    Actor* boss = Actor_Spawn(&play->actorCtx, play, ACTOR_BOSS_FD, site.x, site.y, site.z, 0,
+                              static_cast<s16>(0x7FFF), 0, 0x5842);
     dragonSpawned = boss != nullptr && boss->update != nullptr;
-    SPDLOG_INFO("[EEE X1] Castle road allocation={} attempt={}", dragonSpawned, dragonAttempts);
+    SPDLOG_INFO("[EEE X2] Castle road allocation={} attempt={}", dragonSpawned, dragonAttempts);
 }
 
 void Update() {
@@ -1311,7 +1311,7 @@ void DrawFieldRoster(WidgetInfo&) {
 
 void RegisterWidgets() {
     WidgetPath path = {"Enhancements", "Extra Modes", SECTION_COLUMN_3};
-    SohGui::mSohMenu->AddWidget(path, "Prototype X1 - Volvagia", WIDGET_CVAR_CHECKBOX)
+    SohGui::mSohMenu->AddWidget(path, "Prototype X2 - Volvagia", WIDGET_CVAR_CHECKBOX)
         .CVar(DragonSetting)
         .Options(UIWidgets::CheckboxOptions().DefaultValue(false)
                      .Tooltip("Solo ground-form encounter on Castle road. Overrides regular EEE. Change before loading."));
@@ -1398,7 +1398,7 @@ extern "C" s32 EEE_FieldWaiting(Actor* actor, PlayState* play) {
 }
 
 extern "C" void EEE_DragonEvent(Actor* actor, const char* event, int hp) {
-    SPDLOG_INFO("[EEE X1] Volvagia {} hp={} at ({}, {}, {})", event, hp, actor->world.pos.x,
+    SPDLOG_INFO("[EEE X2] Volvagia {} hp={} at ({}, {}, {})", event, hp, actor->world.pos.x,
                 actor->world.pos.y, actor->world.pos.z);
 }
 
