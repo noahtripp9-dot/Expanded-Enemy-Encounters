@@ -5,7 +5,7 @@ enum class SpawnSlot { Primary, Secondary };
 enum class RetryPolicy { Bounded, UntilTarget };
 constexpr int MaxDensity = 4;
 constexpr int MaxDifficulty = 10;
-constexpr int MaxFieldResidents = 20;
+constexpr int MaxFieldResidents = 60;
 constexpr int MaxFieldBosses = 5;
 
 constexpr int DifficultyLevel(int level) {
@@ -14,12 +14,12 @@ constexpr int DifficultyLevel(int level) {
 
 // A prefix keeps every earlier warrior and adds new members to authored formations.
 constexpr int FieldEnemyTarget(int level) {
-    constexpr int targets[] = {2, 3, 5, 7, 10, 12, 14, 16, 18, 20};
+    constexpr int targets[] = {2, 5, 8, 12, 16, 20, 28, 36, 48, 60};
     return targets[DifficultyLevel(level) - 1];
 }
 
 constexpr int FieldBossCount(int level) {
-    return level < 5 ? 1 : (level < 9 ? 3 : 5);
+    return level < 4 ? 1 : (level < 6 ? 3 : 5);
 }
 
 enum class Role { Armed, Elite, Secondary, Heavy, Ranged, Swarm, Aquatic, Trap, Invisible, Special };
@@ -100,26 +100,66 @@ struct FieldSite {
 };
 
 constexpr FieldSite Residents[] = {
-    {"Forest approach", 4180, -158, 7640, 9728, 49}, // Spear Moblin
-    {"Forest approach", 3820, -154, 7500, 9728, 51}, // Stalfos
-    {"Castle road", -250, 0, 1700, 32767, 51}, // Stalfos
-    {"Castle road", 95, 1, 1780, 32767, 51}, // Stalfos
-    {"Ranch perimeter", 120, 225, 5950, 4096, 39}, // Wolfos (Normal)
-    {"Valley approach", -4570, -135, 8330, -13056, 22}, // Gerudo Fighter
-    {"Valley approach", -4450, -115, 8700, -13056, 25}, // Guay
-    {"Lake road", -2300, -356, 10300, 0, 37}, // Lizalfos
-    {"Lake road", -2650, -344, 10400, 0, 14}, // Dinolfos
-    {"Castle road", -525, 0, 1900, 32767, 9}, // Iron Knuckle (Black)
-    {"Kakariko approach", 2250, 72, 2770, 8960, 49}, // Spear Moblin
-    {"Lake road", -2070, -406, 10600, 0, 42}, // Red Tektite
-    {"Kakariko approach", 1980, 22, 2530, 8960, 51}, // Stalfos
-    {"Valley approach", -4810, -158, 8640, -13056, 12}, // Club Moblin
-    {"Forest approach", 3520, -178, 7650, 9728, 38}, // Mad Scrub
-    {"Ranch perimeter", 130, 181, 6300, 4096, 57}, // Wolfos (White)
-    {"Castle road", -700, 0, 1600, 32767, 56}, // Iron Knuckle (White)
-    {"Ranch perimeter", 470, 269, 5960, 4096, 25}, // Guay
-    {"Ranch perimeter", 490, 228, 6300, 4096, 42}, // Red Tektite
-    {"Kakariko approach", 2460, 33, 2460, 8960, 25}, // Guay
+    {"Forest approach", 4180, -158, 7640, 9728, 49},
+    {"Forest approach", 3820, -154, 7500, 9728, 51},
+    {"Castle road", -250, 0, 1700, 32767, 51},
+    {"Castle road", 95, 1, 1780, 32767, 51},
+    {"Ranch perimeter", 120, 225, 5950, 4096, 39},
+    {"Valley approach", -4570, -135, 8330, -13056, 22},
+    {"Valley approach", -4450, -115, 8700, -13056, 25},
+    {"Lake road", -2300, -356, 10300, 0, 37},
+    {"Lake road", -2650, -344, 10400, 0, 14},
+    {"Castle road", -525, 0, 1900, 32767, 9},
+    {"Kakariko approach", 2250, 72, 2770, 8960, 49},
+    {"Lake road", -2070, -406, 10600, 0, 42},
+    {"Kakariko approach", 1980, 22, 2530, 8960, 51},
+    {"Valley approach", -4810, -158, 8640, -13056, 12},
+    {"Forest approach", 3520, -178, 7650, 9728, 38},
+    {"Ranch perimeter", 130, 181, 6300, 4096, 57},
+    {"Castle road", -700, 0, 1600, 32767, 56},
+    {"Ranch perimeter", 470, 269, 5960, 4096, 25},
+    {"Ranch perimeter", 490, 228, 6300, 4096, 42},
+    {"Kakariko approach", 2460, 33, 2460, 8960, 25},
+    {"Forest approach", 3910, -160, 7700, 9728, 51},
+    {"Castle road", -470, 0, 1670, 32767, 51},
+    {"Ranch perimeter", 260, 279, 5680, 4096, 51},
+    {"Valley approach", -4830, -165, 8270, -13056, 22},
+    {"Lake road", -2440, -365, 10460, 0, 37},
+    {"Kakariko approach", 2210, 37, 2560, 8960, 51},
+    {"Forest approach", 3720, -151, 7320, 9728, 49},
+    {"Castle road", 100, 1, 2050, 32767, 51},
+    {"Ranch perimeter", -120, 187, 6060, 4096, 49},
+    {"Valley approach", -4640, -134, 8840, -13056, 22},
+    {"Lake road", -2630, -374, 10650, 0, 14},
+    {"Kakariko approach", 2020, 58, 2750, 8960, 49},
+    {"Forest approach", 4480, -153, 7510, 9728, 46},
+    {"Castle road", -470, 0, 2240, 32767, 49},
+    {"Ranch perimeter", 830, 303, 6060, 4096, 51},
+    {"Valley approach", -4260, -101, 8270, -13056, 49},
+    {"Lake road", -2440, -410, 10840, 0, 37},
+    {"Kakariko approach", 2590, 84, 2750, 8960, 51},
+    {"Forest approach", 4290, -104, 7130, 9728, 39},
+    {"Castle road", 290, 0, 1860, 32767, 51},
+    {"Ranch perimeter", 640, 328, 5680, 4096, 39},
+    {"Valley approach", -4640, -147, 8080, -13056, 39},
+    {"Lake road", -2060, -368, 10270, 0, 14},
+    {"Kakariko approach", 2400, 105, 2940, 8960, 49},
+    {"Forest approach", 3530, -198, 7890, 9728, 51},
+    {"Castle road", -280, 0, 2430, 32767, 25},
+    {"Ranch perimeter", -120, 138, 6440, 4096, 49},
+    {"Valley approach", -5020, -187, 8460, -13056, 22},
+    {"Lake road", -2440, -320, 10080, 0, 37},
+    {"Kakariko approach", 2210, -22, 2180, 8960, 34},
+    {"Forest approach", 3530, -148, 7130, 9728, 49},
+    {"Castle road", -850, 0, 1860, 32767, 51},
+    {"Ranch perimeter", -120, 236, 5680, 4096, 51},
+    {"Valley approach", -5020, -184, 8840, -13056, 49},
+    {"Lake road", -2820, -317, 10270, 0, 25},
+    {"Kakariko approach", 1830, -11, 2370, 8960, 51},
+    {"Forest approach", 4100, -86, 6940, 9728, 46},
+    {"Valley approach", -4450, -109, 9030, -13056, 22},
+    {"Lake road", -2060, -435, 10840, 0, 14},
+    {"Kakariko approach", 2780, 64, 2560, 8960, 9},
 };
 
 constexpr FieldSite Commanders[] = {
@@ -133,6 +173,11 @@ constexpr FieldSite Commanders[] = {
 static_assert(sizeof(Residents) / sizeof(FieldSite) == MaxFieldResidents);
 static_assert(sizeof(Commanders) / sizeof(FieldSite) == MaxFieldBosses);
 
+constexpr bool PersistentPursuit(int level, bool selected) { return DifficultyLevel(level) >= 8 || selected; }
+constexpr int ActorCost(int variant) {
+    return variant == 53 ? 8 : (variant == 18 || variant == 28 ? 3 : (variant == 0 ? 2 : 1));
+}
+constexpr bool UniqueVariant(int variant) { return variant == 13 || variant == 2; }
 constexpr int CustomIndex(int cursor, int member, int variants) {
     return variants > 0 ? (cursor + member) % variants : -1;
 }

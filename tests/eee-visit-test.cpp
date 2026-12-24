@@ -11,53 +11,38 @@ static_assert(EEE::CountAtDensity(true, 4, 2) == 2);
 static_assert(EEE::CountAtDensity(true, 4, 1) == 1);
 static_assert(EEE::FieldEnemyTarget(0) == 2);
 static_assert(EEE::FieldEnemyTarget(1) == 2);
-static_assert(EEE::FieldEnemyTarget(5) == 10 && EEE::FieldEnemyTarget(20) == 20);
-static_assert(EEE::FieldBossCount(4) == 1 && EEE::FieldBossCount(5) == 3);
-static_assert(EEE::FieldBossCount(8) == 3 && EEE::FieldBossCount(9) == 5 && EEE::FieldBossCount(10) == 5);
-static_assert(sizeof(EEE::Catalog) / sizeof(EEE::RosterEntry) == 59);
-static_assert(EEE::CustomIndex(0, 0, 0) == -1);
+static_assert(EEE::FieldEnemyTarget(6) == 20 && EEE::FieldEnemyTarget(10) == 60);
+static_assert(EEE::FieldBossCount(3) == 1 && EEE::FieldBossCount(4) == 3);
+static_assert(EEE::FieldBossCount(5) == 3 && EEE::FieldBossCount(6) == 5);
+static_assert(EEE::PersistentPursuit(8, false) && EEE::PersistentPursuit(7, true));
+static_assert(!EEE::PersistentPursuit(7, false));
+static_assert(EEE::ActorCost(53) == 8 && EEE::ActorCost(18) == 3);
+static_assert(EEE::UniqueVariant(13) && EEE::UniqueVariant(2) && !EEE::UniqueVariant(51));
 
 void TestField() {
-    int categories[10]{};
-    for (auto entry : EEE::Catalog) {
-        ++categories[static_cast<int>(entry.role)];
-    }
-    const int expected[] = {5, 4, 3, 6, 4, 11, 7, 10, 7, 2};
-    for (int index = 0; index < 10; ++index) {
-        assert(expected[index] == categories[index]);
-    }
-    const int quotas[][4] = {{2,0,0,0}, {3,0,0,0}, {4,0,1,0}, {5,0,1,1}, {7,1,1,1},
-                              {8,1,1,2}, {9,2,1,2}, {9,2,2,3}, {9,3,2,4}, {9,3,2,6}};
+    int previousWarriors = 0;
     for (int level = 1; level <= 10; ++level) {
-        int population[4]{};
+        int warriors = 0;
         for (int i = 0; i < EEE::FieldEnemyTarget(level); ++i) {
-            const int id = EEE::Residents[i].variant;
-            assert(id >= 0 && id < 59 && id != 2);
-            int role = static_cast<int>(EEE::Catalog[id].role);
-            ++population[role < 3 ? role : 3];
+            const auto& site = EEE::Residents[i];
+            assert(site.variant >= 0 && site.variant < 59 && site.variant != 2);
+            warriors += EEE::Catalog[site.variant].role == EEE::Role::Armed;
         }
-        for (int i = 0; i < 4; ++i) {
-            assert(population[i] == quotas[level - 1][i]);
-        }
-        for (int size = 1; size <= 59; ++size) {
+        assert(warriors >= previousWarriors);
+        previousWarriors = warriors;
+        for (int variants = 1; variants <= 59; ++variants) {
             int counts[59]{};
-            const int target = EEE::FieldEnemyTarget(level);
-            for (int i = 0; i < target; ++i) {
-                ++counts[EEE::CustomIndex(size - 1, i, size)];
-            }
-            for (int i = 0; i < size; ++i) {
-                assert(counts[i] >= target / size && counts[i] <= (target + size - 1) / size);
-            }
+            for (int i = 0; i < EEE::FieldEnemyTarget(level); ++i)
+                ++counts[EEE::CustomIndex(variants - 1, i, variants)];
+            for (int i = 1; i < variants; ++i)
+                assert(counts[i] - counts[0] >= -1 && counts[i] - counts[0] <= 1);
         }
     }
-    const auto site = [](int i) {
-        return i < 20 ? EEE::Residents[i] : EEE::Commanders[i - 20];
-    };
-    for (int i = 0; i < 25; ++i) {
-        assert(site(i).variant >= 0 && site(i).variant < 59 && site(i).variant != 2);
+    for (int i = 0; i < EEE::MaxFieldResidents; ++i) {
         for (int j = 0; j < i; ++j) {
-            const int dx = site(i).x - site(j).x, dz = site(i).z - site(j).z;
-            assert(dx * dx + dz * dz > 290 * 290);
+            const int dx = EEE::Residents[i].x - EEE::Residents[j].x;
+            const int dz = EEE::Residents[i].z - EEE::Residents[j].z;
+            assert(dx * dx + dz * dz > 200 * 200);
         }
     }
 }

@@ -1,16 +1,17 @@
-diff --git a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c b/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
 --- a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
 +++ b/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
-@@ -10,5 +10,8 @@
+@@ -9,6 +9,9 @@
+ #include "soh/Enhancements/randomizer/randomizer_entrance.h"
  #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
  #include "soh/ResourceManagerHelpers.h"
- 
++
 +extern s32 EEE_IsFieldResident(Actor* actor);
 +extern s32 EEE_FieldWaiting(Actor* actor, PlayState* play);
-+
+ 
  #define FLAGS (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED)
  
-@@ -257,5 +260,12 @@
+@@ -256,7 +259,14 @@
+ 
      Effect_Add(play, &this->blureIndex, EFFECT_BLURE1, 0, 0, &blureInit);
      Actor_SetScale(thisx, 0.012499999f);
 -    EnGeldB_SetupWait(this);
@@ -24,7 +25,8 @@ diff --git a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c b/soh/src/overlay
 +    }
      if ((this->keyFlag != 0) && Flags_GetCollectible(play, this->keyFlag >> 8)) {
          Actor_Kill(thisx);
-@@ -432,5 +442,8 @@
+     }
+@@ -432,6 +442,9 @@
      s16 angleToLink;
  
      SkelAnime_Update(&this->skelAnime);
@@ -33,7 +35,8 @@ diff --git a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c b/soh/src/overlay
 +    }
      if (this->lookTimer != 0) {
          angleToLink = this->actor.yawTowardsPlayer - this->actor.shape.rot.y - this->headRot.y;
-@@ -922,5 +935,10 @@
+         if (ABS(angleToLink) > 0x2000) {
+@@ -922,6 +935,11 @@
              this->swordCollider.base.atFlags &= ~AT_HIT;
              if (&player->actor == this->swordCollider.base.at) {
                  func_8002F71C(play, &this->actor, 6.0f, this->actor.yawTowardsPlayer, 6.0f);
@@ -44,7 +47,9 @@ diff --git a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c b/soh/src/overlay
 +                }
                  this->spinAttackState = 2;
                  Player_SetCsActionWithHaltedActors(play, &this->actor, 0x18);
-@@ -1343,5 +1361,7 @@
+                 Message_StartTextbox(play, 0x6003, &this->actor);
+@@ -1342,7 +1360,9 @@
+         EnGeldB_SetupFlee(this);
      } else if ((s32)this->skelAnime.curFrame == 10) {
          Audio_PlayActorSound2(&this->actor, NA_SE_EN_RIZA_DOWN);
 -        func_800F5B58();
@@ -53,19 +58,34 @@ diff --git a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c b/soh/src/overlay
 +        }
      }
  }
-diff --git a/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c b/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c
+ 
+@@ -1656,3 +1676,12 @@
+     }
+     return false;
+ }
++
++s32 EEE_Navigate_GeldB(Actor* actor, s32 vault) {
++    EnGeldB* this = (EnGeldB*)actor;
++    const s32 allowed = this->actionFunc == EnGeldB_Ready || this->actionFunc == EnGeldB_Circle || this->actionFunc == EnGeldB_Sidestep;
++    if (vault && allowed) {
++        Animation_MorphToPlayOnce(&this->skelAnime, &gGerudoRedJumpAnim, -2.0f);
++    }
++    return allowed;
++}
 --- a/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c
 +++ b/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c
-@@ -16,5 +16,8 @@
+@@ -15,6 +15,9 @@
+  * - "Club" (variable 0): uses a club, stands still and smashes its club on the ground when the player approaches
   * - "Spear Patrol" (variable 0xPP00 PP=pathId): uses a spear, patrols following a path, charges
   */
- 
++
 +extern s32 EEE_IsFieldResident(Actor* actor);
 +extern s32 EEE_FieldWaiting(Actor* actor, PlayState* play);
-+
+ 
  #define FLAGS (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED)
  
-@@ -304,12 +307,15 @@
+@@ -303,14 +306,17 @@
+ 
              relYawFromPlayer =
                  this->actor.world.rot.y - Math_Vec3f_Yaw(&this->actor.world.pos, &player->actor.world.pos);
 -            if (ABS(relYawFromPlayer) > 0x4000 && !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
@@ -83,28 +103,36 @@ diff --git a/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c b/soh/src/overlays/acto
 +            }
              this->actor.naviEnemyId += 1;
              EnMb_SetupClubWaitPlayerNear(this);
-@@ -514,5 +520,5 @@
+             break;
+@@ -513,7 +519,7 @@
+ 
      // Rotate Club Moblin towards player in Enemy Randomizer because they're
      // borderline useless otherwise in most scenarios.
 -    if (CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
 +    if ((EEE_IsFieldResident(&this->actor) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0))) {
          Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 3, 100.0f, 0);
          Math_SmoothStepToS(&this->actor.world.rot.y, this->actor.yawTowardsPlayer, 3, 100.0f, 0);
-@@ -719,5 +725,5 @@
+     }
+@@ -718,7 +724,7 @@
+ 
      // Rotate Club Moblin towards player in Enemy Randomizer because they're
      // borderline useless otherwise in most scenarios.
 -    if (CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
 +    if ((EEE_IsFieldResident(&this->actor) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0))) {
          Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 3, 100.0f, 0);
          Math_SmoothStepToS(&this->actor.world.rot.y, this->actor.yawTowardsPlayer, 3, 100.0f, 0);
-@@ -846,5 +852,5 @@
+     }
+@@ -845,7 +851,7 @@
+ 
      // Rotate Club Moblin towards player in Enemy Randomizer because they're
      // borderline useless otherwise in most scenarios.
 -    if (!CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
 +    if (!(EEE_IsFieldResident(&this->actor) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0))) {
          Math_SmoothStepToS(&this->actor.shape.rot.y, relYawTarget[this->attack - 1] + this->actor.world.rot.y, 1, 0x2EE,
                             0);
-@@ -1157,5 +1163,10 @@
+     } else {
+@@ -1156,7 +1162,12 @@
+     f32 playSpeedAbs;
  
      relYawTowardsPlayer = ABS(relYawTowardsPlayer);
 -    Math_SmoothStepToF(&this->actor.speedXZ, 0.59999996f, 0.1f, 1.0f, 0.0f);
@@ -116,7 +144,9 @@ diff --git a/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c b/soh/src/overlays/acto
 +    }
      this->skelAnime.playSpeed = this->actor.speedXZ;
      prevFrame = this->skelAnime.curFrame;
-@@ -1173,5 +1184,7 @@
+     SkelAnime_Update(&this->skelAnime);
+@@ -1172,7 +1183,9 @@
+             EnMb_SetupSpearPrepareAndCharge(this);
          }
      } else {
 -        this->actor.flags &= ~ACTOR_FLAG_ATTENTION_ENABLED;
@@ -125,14 +155,16 @@ diff --git a/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c b/soh/src/overlays/acto
 +        }
          if (Math_Vec3f_DistXZ(&this->actor.world.pos, &this->actor.home.pos) > this->maxHomeDist || this->timer2 != 0) {
              yawTowardsHome = Math_Vec3f_Yaw(&this->actor.world.pos, &this->actor.home.pos);
-@@ -1270,16 +1283,19 @@
+             Math_SmoothStepToS(&this->actor.world.rot.y, yawTowardsHome, 1, 0x2EE, 0);
+@@ -1269,18 +1282,21 @@
+ 
      // Rotate Club Moblin towards player in Enemy Randomizer because they're
      // borderline useless otherwise in most scenarios.
 -    if (CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
-+    if ((EEE_IsFieldResident(&this->actor) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0))) {
 -        Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 3, 100.0f, 0);
-+        Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 3, EEE_IsFieldResident(&this->actor) ? 0x400 : 100, 0);
 -        Math_SmoothStepToS(&this->actor.world.rot.y, this->actor.yawTowardsPlayer, 3, 100.0f, 0);
++    if ((EEE_IsFieldResident(&this->actor) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0))) {
++        Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 3, EEE_IsFieldResident(&this->actor) ? 0x400 : 100, 0);
 +        Math_SmoothStepToS(&this->actor.world.rot.y, this->actor.yawTowardsPlayer, 3, EEE_IsFieldResident(&this->actor) ? 0x400 : 100, 0);
      }
  
@@ -149,38 +181,55 @@ diff --git a/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c b/soh/src/overlays/acto
 +        s8 enemyRando = (EEE_IsFieldResident(&this->actor) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0));
          if (!enemyRando ||
              (enemyRando && this->actor.yDistToPlayer <= 100.0f && this->actor.yDistToPlayer >= -100.0f)) {
-diff --git a/soh/src/overlays/actors/ovl_En_Skj/z_en_skj.c b/soh/src/overlays/actors/ovl_En_Skj/z_en_skj.c
+             EnMb_SetupClubAttack(this);
 --- a/soh/src/overlays/actors/ovl_En_Skj/z_en_skj.c
 +++ b/soh/src/overlays/actors/ovl_En_Skj/z_en_skj.c
-@@ -5,5 +5,7 @@
+@@ -4,6 +4,8 @@
+ #include "soh/Enhancements/enhancementTypes.h"
  #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
  #include "soh/ResourceManagerHelpers.h"
- 
-+extern s32 EEE_IsFieldResident(Actor* actor);
 +
++extern s32 EEE_IsFieldResident(Actor* actor);
+ 
  #define FLAGS                                                                                 \
      (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED | \
-@@ -405,5 +407,5 @@
+@@ -404,7 +406,7 @@
+         default:
              this->actor.params = type;
              if (((this->actor.params != 0) && (this->actor.params != 1)) && (this->actor.params != 2)) {
 -                if (INV_CONTENT(ITEM_TRADE_ADULT) < ITEM_SAW &&
 +                if (!EEE_IsFieldResident(thisx) && INV_CONTENT(ITEM_TRADE_ADULT) < ITEM_SAW &&
                      CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), ENEMY_RANDOMIZER_OFF) ==
                          ENEMY_RANDOMIZER_OFF) {
-diff --git a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c b/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
+                     Actor_Kill(&this->actor);
+@@ -1322,6 +1324,12 @@
+         this->hitsUntilDodge = 3;
+     }
+ 
++    if (EEE_IsFieldResident(&this->actor) && this->backflipFlag && this->alpha == 0 && this->action != 9) {
++        this->backflipFlag = 0;
++        this->alpha = this->actor.shape.shadowAlpha = 255;
++        this->actor.world.pos = this->actor.home.pos;
++        EnSkj_SetupResetFight(this);
++    }
+     if ((this->backflipFlag != 0) && (this->alpha == 0)) {
+         if (this->action == 9) {
+             dropPos.x = this->actor.world.pos.x;
 --- a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
 +++ b/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
-@@ -9,5 +9,9 @@
+@@ -8,6 +8,10 @@
+ #include "objects/object_sk2/object_sk2.h"
  #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
  #include "soh/ResourceManagerHelpers.h"
- 
++
 +extern s32 EEE_IsFieldResident(Actor* actor);
 +extern s32 EEE_FieldWaiting(Actor* actor, PlayState* play);
 +void EnTest_SetupIdle(EnTest* this);
-+
+ 
  #define FLAGS (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED)
  
-@@ -301,5 +305,8 @@
+@@ -300,7 +304,10 @@
+ 
      Effect_Add(play, &this->effectIndex, EFFECT_BLURE1, 0, 0, &slashBlure);
  
 -    if (this->actor.params != STALFOS_TYPE_CEILING) {
@@ -190,7 +239,8 @@ diff --git a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c b/soh/src/overlays/
 +    } else if (this->actor.params != STALFOS_TYPE_CEILING) {
          EnTest_SetupWaitGround(this);
      } else {
-@@ -493,5 +500,8 @@
+         EnTest_SetupWaitAbove(this);
+@@ -493,6 +500,9 @@
      s16 yawDiff;
  
      SkelAnime_Update(&this->skelAnime);
@@ -199,26 +249,42 @@ diff --git a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c b/soh/src/overlays/
 +    }
  
      if (!EnTest_ReactToProjectile(play, this)) {
-diff --git a/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c b/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
+         yawDiff = player->actor.shape.rot.y - this->actor.shape.rot.y;
+@@ -2062,3 +2072,12 @@
+ 
+     return false;
+ }
++
++s32 EEE_Navigate_Test(Actor* actor, s32 vault) {
++    EnTest* this = (EnTest*)actor;
++    const s32 allowed = this->actionFunc == EnTest_Idle || this->actionFunc == EnTest_WalkAndBlock;
++    if (vault && allowed) {
++        Animation_MorphToPlayOnce(&this->skelAnime, &gStalfosJumpAnim, -2.0f);
++    }
++    return allowed;
++}
 --- a/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
 +++ b/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
-@@ -9,5 +9,8 @@
+@@ -8,6 +8,9 @@
+ #include "objects/object_zf/object_zf.h"
  #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
  #include "soh/ResourceManagerHelpers.h"
- 
++
 +extern s32 EEE_IsFieldResident(Actor* actor);
 +extern s32 EEE_FieldWaiting(Actor* actor, PlayState* play);
-+
+ 
  #define FLAGS (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED)
  
-@@ -338,5 +341,5 @@
+@@ -337,7 +340,7 @@
+         this->homePlatform = this->curPlatform = -1;
          D_80B4A1B4 = -1;
          this->hopAnimIndex = 1;
 -        if (thisx->params == ENZF_TYPE_LIZALFOS_LONE) {
 +        if (!EEE_IsFieldResident(thisx) && thisx->params == ENZF_TYPE_LIZALFOS_LONE) {
              EnZf_SetupDropIn(this);
          } else { // Dinolfos
-@@ -706,5 +709,8 @@
+             func_80B45384(this);
+@@ -706,6 +709,9 @@
  
      angleToPlayer = ABS(angleToPlayer);
      SkelAnime_Update(&this->skelAnime);
@@ -227,7 +293,9 @@ diff --git a/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c b/soh/src/overlays/acto
 +    }
  
      if (!EnZf_DodgeRangedEngaging(play, this)) {
-@@ -833,5 +839,10 @@
+         if (this->actor.params == ENZF_TYPE_DINOLFOS) {
+@@ -832,7 +838,12 @@
+         if (this->actor.xzDistToPlayer <= (70.0f + sp40)) {
              Math_SmoothStepToF(&this->actor.speedXZ, -8.0f, 1.0f, 0.5f, 0.0f);
          } else {
 -            Math_SmoothStepToF(&this->actor.speedXZ, 8.0f, 1.0f, 0.5f, 0.0f);
@@ -239,18 +307,33 @@ diff --git a/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c b/soh/src/overlays/acto
 +            }
          }
  
-diff --git a/soh/src/overlays/actors/ovl_En_Dekunuts/z_en_dekunuts.c b/soh/src/overlays/actors/ovl_En_Dekunuts/z_en_dekunuts.c
+         this->skelAnime.playSpeed = this->actor.speedXZ * 1.2f;
+@@ -2432,3 +2443,12 @@
+     D_80B4A1B0 = 0;
+     D_80B4A1B4 = 1;
+ }
++
++s32 EEE_Navigate_Zf(Actor* actor, s32 vault) {
++    EnZf* this = (EnZf*)actor;
++    const s32 allowed = this->actionFunc == func_80B4543C || this->actionFunc == EnZf_ApproachPlayer;
++    if (vault && allowed) {
++        Animation_MorphToPlayOnce(&this->skelAnime, &gZfJumpingAnim, -2.0f);
++    }
++    return allowed;
++}
 --- a/soh/src/overlays/actors/ovl_En_Dekunuts/z_en_dekunuts.c
 +++ b/soh/src/overlays/actors/ovl_En_Dekunuts/z_en_dekunuts.c
-@@ -10,5 +10,7 @@
+@@ -9,6 +9,8 @@
+ #include "objects/object_dekunuts/object_dekunuts.h"
  #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
  #include "soh/ResourceManagerHelpers.h"
- 
-+extern s32 EEE_IsFieldResident(Actor* actor);
 +
++extern s32 EEE_IsFieldResident(Actor* actor);
+ 
  #define FLAGS (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE)
  
-@@ -315,5 +317,6 @@
+@@ -314,7 +316,8 @@
+         spawnPos.y = this->actor.world.pos.y + 12.0f;
          spawnPos.z = this->actor.world.pos.z + (Math_CosS(this->actor.shape.rot.y) * 23.0f);
          if (Actor_Spawn(&play->actorCtx, play, ACTOR_EN_NUTSBALL, spawnPos.x, spawnPos.y, spawnPos.z,
 -                        this->actor.shape.rot.x, this->actor.shape.rot.y, this->actor.shape.rot.z, 0) != NULL) {
@@ -258,10 +341,39 @@ diff --git a/soh/src/overlays/actors/ovl_En_Dekunuts/z_en_dekunuts.c b/soh/src/o
 +                        EEE_IsFieldResident(&this->actor) ? -1 : 0) != NULL) {
              Audio_PlayActorSound2(&this->actor, NA_SE_EN_NUTS_THROW);
          }
-diff --git a/soh/src/code/z_actor.c b/soh/src/code/z_actor.c
+     } else if ((this->animFlagAndTimer > 1) && Animation_OnFrame(&this->skelAnime, 12.0f)) {
 --- a/soh/src/code/z_actor.c
 +++ b/soh/src/code/z_actor.c
-@@ -3317,5 +3317,8 @@
+@@ -1288,6 +1288,10 @@
+     actor->world.pos.z += (actor->velocity.z * speedRate) + actor->colChkInfo.displacement.z;
+ }
+ 
++extern s32 EEE_FieldMove(Actor* actor);
++extern void EEE_FieldBeforeUpdate(Actor* actor, PlayState* play);
++extern void EEE_FieldAfterUpdate(void);
++extern void EEE_EndFieldSpawn(void);
+ void Actor_UpdateVelocityXZGravity(Actor* actor) {
+     Player* player = GET_PLAYER(gPlayState);
+     uint8_t inCutscene = player->stateFlags1 & PLAYER_STATE1_CLIMBING_LADDER ||
+@@ -1307,6 +1311,7 @@
+ }
+ 
+ void Actor_MoveXZGravity(Actor* actor) {
++    if (EEE_FieldMove(actor)) { return; }
+     Actor_UpdateVelocityXZGravity(actor);
+     Actor_UpdatePos(actor);
+ }
+@@ -2686,7 +2691,9 @@
+                         actor->colorFilterTimer--;
+                     }
+                     if (GameInteractor_ShouldActorUpdate(actor)) {
++                        EEE_FieldBeforeUpdate(actor, play);
+                         actor->update(actor, play);
++                        EEE_FieldAfterUpdate();
+                         GameInteractor_ExecuteOnActorUpdate(actor);
+                     }
+                     func_8003F8EC(play, &play->colCtx.dyna, actor);
+@@ -3317,6 +3324,9 @@
  //      array to spawn An example of what this fixes, is that it allows hookshot to be used as child
  int gMapLoading = 0;
  
@@ -270,17 +382,21 @@ diff --git a/soh/src/code/z_actor.c b/soh/src/code/z_actor.c
 +
  Actor* Actor_Spawn(ActorContext* actorCtx, PlayState* play, s16 actorId, f32 posX, f32 posY, f32 posZ, s16 rotX,
                     s16 rotY, s16 rotZ, s16 params) {
-@@ -3403,5 +3406,6 @@
+     Actor* actor;
+@@ -3403,7 +3413,9 @@
      Actor_AddToCategory(actorCtx, actor, dbEntry->category);
  
      temp = gSegments[6];
 +    EEE_BindFieldActor(actor);
      Actor_Init(actor, play);
++    EEE_EndFieldSpawn();
      gSegments[6] = temp;
-diff --git a/soh/src/overlays/actors/ovl_En_Nutsball/z_en_nutsball.c b/soh/src/overlays/actors/ovl_En_Nutsball/z_en_nutsball.c
+ 
+     GameInteractor_ExecuteOnActorSpawn(actor);
 --- a/soh/src/overlays/actors/ovl_En_Nutsball/z_en_nutsball.c
 +++ b/soh/src/overlays/actors/ovl_En_Nutsball/z_en_nutsball.c
-@@ -76,5 +76,9 @@
+@@ -75,7 +75,11 @@
+     ActorShape_Init(&this->actor.shape, 400.0f, ActorShadow_DrawCircle, 13.0f);
      Collider_InitCylinder(play, &this->collider);
      Collider_SetCylinder(play, &this->collider, &this->actor, &sCylinderInit);
 -    if (CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
@@ -291,3 +407,272 @@ diff --git a/soh/src/overlays/actors/ovl_En_Nutsball/z_en_nutsball.c b/soh/src/o
 +    } else if (CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
          this->objBankIndex = 0;
      } else {
+         this->objBankIndex = Object_GetIndex(&play->objectCtx, sObjectIDs[this->actor.params]);
+--- a/soh/src/overlays/actors/ovl_En_Skb/z_en_skb.c
++++ b/soh/src/overlays/actors/ovl_En_Skb/z_en_skb.c
+@@ -3,6 +3,8 @@
+ #include "objects/object_skb/object_skb.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+ #include "soh/ResourceManagerHelpers.h"
++
++extern s32 EEE_IsFieldResident(Actor* actor);
+ 
+ #define FLAGS (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED)
+ 
+@@ -193,7 +195,7 @@
+ 
+ void func_80AFCD60(EnSkb* this) {
+     // Don't despawn stallchildren during daytime when enemy randomizer is enabled.
+-    if (IS_DAY && !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
++    if (IS_DAY && !EEE_IsFieldResident(&this->actor) && !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
+         func_80AFCF48(this);
+     } else if (Actor_IsFacingPlayer(&this->actor, 0x11C7) &&
+                (this->actor.xzDistToPlayer < (60.0f + (this->actor.params * 6.0f)))) {
+@@ -292,7 +294,7 @@
+     }
+     // Don't despawn stallchildren during daytime or when a stalchildren walks too far away from his "home" when enemy
+     // randomizer is enabled.
+-    if ((Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) > 800.0f || IS_DAY) &&
++    if (!EEE_IsFieldResident(&this->actor) && (Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) > 800.0f || IS_DAY) &&
+         !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
+         func_80AFCF48(this);
+     } else if (Actor_IsFacingPlayer(&this->actor, 0x11C7) &&
+--- a/soh/src/overlays/actors/ovl_En_Rd/z_en_rd.c
++++ b/soh/src/overlays/actors/ovl_En_Rd/z_en_rd.c
+@@ -2,6 +2,8 @@
+ #include "objects/object_rd/object_rd.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+ #include "soh/ResourceManagerHelpers.h"
++
++extern s32 EEE_IsFieldResident(Actor* actor);
+ 
+ #define FLAGS                                                                                 \
+     (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED | \
+@@ -257,7 +259,7 @@
+             // Add a height check to redeads/gibdos freeze when Enemy Randomizer is on.
+             // Without the height check, redeads/gibdos can freeze the player from insane distances in
+             // vertical rooms (like the first room in Deku Tree), making these rooms nearly unplayable.
+-            s8 enemyRandoCCActive = CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
++            s8 enemyRandoCCActive = EEE_IsFieldResident(&this->actor) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
+                                     (CVarGetInteger(CVAR_REMOTE_CROWD_CONTROL("Enabled"), 0));
+             if (!enemyRandoCCActive ||
+                 (enemyRandoCCActive && this->actor.yDistToPlayer <= 100.0f && this->actor.yDistToPlayer >= -100.0f)) {
+@@ -674,7 +676,7 @@
+ 
+     if (SkelAnime_Update(&this->skelAnime)) {
+         if (this->timer == 0) {
+-            s8 enemyRandoCCActive = CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
++            s8 enemyRandoCCActive = EEE_IsFieldResident(&this->actor) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
+                                     (CVarGetInteger(CVAR_REMOTE_CROWD_CONTROL("Enabled"), 0));
+             // Don't set this flag in Enemy Rando as it can overlap with other objects using the same flag.
+             if (!Flags_GetSwitch(play, this->rdFlags & 0x7F) && !enemyRandoCCActive) {
+--- a/soh/src/overlays/actors/ovl_En_Peehat/z_en_peehat.c
++++ b/soh/src/overlays/actors/ovl_En_Peehat/z_en_peehat.c
+@@ -5,6 +5,9 @@
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+ #include "soh/ResourceManagerHelpers.h"
+ 
++extern s32 EEE_IsFieldResident(Actor* actor);
++
++extern s32 EEE_FieldEngaged(Actor* actor);
+ #define FLAGS                                                                                 \
+     (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED | \
+      ACTOR_FLAG_SFX_FOR_PLAYER_BODY_HIT)
+@@ -330,7 +333,7 @@
+ void EnPeehat_Ground_StateGround(EnPeehat* this, PlayState* play) {
+     // Keep the peahat as the version that doesn't spawn extra enemies and can actually be killed
+     // when Enemy Randomizer is on.
+-    if (IS_DAY || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
++    if ((IS_DAY || EEE_IsFieldResident(&this->actor)) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
+         this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED;
+         if (this->riseDelayTimer == 0) {
+             if (this->actor.xzDistToPlayer < this->xzDistToRise) {
+@@ -367,7 +370,7 @@
+ }
+ 
+ void EnPeehat_Flying_StateGrounded(EnPeehat* this, PlayState* play) {
+-    if (IS_DAY) {
++    if ((IS_DAY || EEE_IsFieldResident(&this->actor))) {
+         if (this->actor.xzDistToPlayer < this->xzDistToRise) {
+             EnPeehat_Flying_SetStateRise(this);
+         }
+@@ -395,7 +398,7 @@
+ void EnPeehat_Flying_StateFly(EnPeehat* this, PlayState* play) {
+     Audio_PlayActorSound2(&this->actor, NA_SE_EN_PIHAT_FLY - SFX_FLAG);
+     SkelAnime_Update(&this->skelAnime);
+-    if (!IS_DAY || this->xzDistToRise < this->actor.xzDistToPlayer) {
++    if (!EEE_IsFieldResident(&this->actor) && (!IS_DAY || this->xzDistToRise < this->actor.xzDistToPlayer)) {
+         EnPeehat_Flying_SetStateLanding(this);
+     } else if (this->actor.xzDistToPlayer < this->xzDistMax) {
+         if (this->unk_2FA < MAX_LARVA && (play->gameplayFrames & 7) == 0) {
+@@ -508,12 +511,12 @@
+     Math_SmoothStepToF(&this->actor.speedXZ, 3.0f, 1.0f, 0.25f, 0.0f);
+     Math_SmoothStepToF(&this->actor.world.pos.y, this->actor.floorHeight + 80.0f, 1.0f, 3.0f, 0.0f);
+     if (this->seekPlayerTimer <= 0) {
+-        EnPeehat_Ground_SetStateLanding(this);
++    if (!EEE_FieldEngaged(&this->actor) && this->seekPlayerTimer <= 0) {
+         this->riseDelayTimer = 40;
+     } else {
+         this->seekPlayerTimer--;
+     }
+-    if (IS_DAY && (Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) < this->xzDistMax)) {
++    if ((IS_DAY || EEE_IsFieldResident(&this->actor)) && (Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) < this->xzDistMax)) {
+         Math_SmoothStepToS(&this->actor.world.rot.y, this->actor.yawTowardsPlayer, 1, 1000, 0);
+         if (this->unk_2FA != 0) {
+             this->actor.shape.rot.y += 0x1C2;
+@@ -681,7 +684,7 @@
+     }
+     SkelAnime_Update(&this->skelAnime);
+     this->actor.world.rot.y += this->unk_2F4;
+-    if (this->seekPlayerTimer <= 0) {
++    if (!EEE_FieldEngaged(&this->actor) && this->seekPlayerTimer <= 0) {
+         EnPeehat_Ground_SetStateLanding(this);
+         this->riseDelayTimer = 40;
+     } else {
+@@ -689,7 +692,7 @@
+     }
+     this->actor.shape.rot.y += 0x15E;
+     // if daytime, and the player is close to the initial spawn position
+-    if (IS_DAY && Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) < this->xzDistMax) {
++    if ((IS_DAY || EEE_IsFieldResident(&this->actor)) && Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) < this->xzDistMax) {
+         this->actor.world.rot.y = this->actor.yawTowardsPlayer;
+         EnPeehat_Ground_SetStateSeekPlayer(this);
+         this->unk_2FA = play->gameplayFrames & 1;
+@@ -731,7 +734,7 @@
+         EnPeehat_Ground_SetStateLanding(this);
+         this->riseDelayTimer = 60;
+     }
+-    if (IS_DAY && Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) < this->xzDistMax) {
++    if ((IS_DAY || EEE_IsFieldResident(&this->actor)) && Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) < this->xzDistMax) {
+         this->seekPlayerTimer = 400;
+         EnPeehat_Ground_SetStateSeekPlayer(this);
+         this->unk_2FA = (play->gameplayFrames & 1);
+--- a/soh/src/overlays/actors/ovl_En_Eiyer/z_en_eiyer.c
++++ b/soh/src/overlays/actors/ovl_En_Eiyer/z_en_eiyer.c
+@@ -2,6 +2,8 @@
+ #include "objects/object_ei/object_ei.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+ #include "soh/ResourceManagerHelpers.h"
++
++extern s32 EEE_IsFieldResident(Actor* actor);
+ 
+ #define FLAGS (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE)
+ 
+@@ -163,7 +165,15 @@
+     }
+ 
+     if (this->actor.params == 0 || this->actor.params == 10) {
+-        EnEiyer_SetupAppearFromGround(this);
++        if (EEE_IsFieldResident(&this->actor)) {
++            this->actor.world.pos.y = this->actor.home.pos.y + 20.0f;
++            EnEiyer_SetupGlide(this);
++            this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_UPDATE_CULLING_DISABLED;
++            this->collider.base.acFlags |= AC_ON;
++            this->collider.base.atFlags |= AT_ON;
++        } else {
++            EnEiyer_SetupAppearFromGround(this);
++        }
+     } else {
+         EnEiyer_SetupInactive(this);
+     }
+--- a/soh/src/overlays/actors/ovl_En_Anubice_Tag/z_en_anubice_tag.c
++++ b/soh/src/overlays/actors/ovl_En_Anubice_Tag/z_en_anubice_tag.c
+@@ -6,6 +6,8 @@
+ 
+ #include "z_en_anubice_tag.h"
+ #include "vt.h"
++
++extern s32 EEE_IsFieldResident(Actor* actor);
+ 
+ #define FLAGS ACTOR_FLAG_UPDATE_CULLING_DISABLED
+ 
+@@ -78,7 +80,7 @@
+         return;
+     }
+ 
+-    if (this->actor.xzDistToPlayer < (200.0f + this->triggerRange)) {
++    if (EEE_IsFieldResident(&this->actor) || this->actor.xzDistToPlayer < (200.0f + this->triggerRange)) {
+         if (!anubis->isLinkOutOfRange) {
+             if (!anubis->isKnockedback) {
+                 anubis->isMirroringLink = true;
+--- a/soh/src/overlays/actors/ovl_En_Wallmas/z_en_wallmas.c
++++ b/soh/src/overlays/actors/ovl_En_Wallmas/z_en_wallmas.c
+@@ -9,6 +9,8 @@
+ #include "objects/gameplay_keep/gameplay_keep.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+ #include "soh/ResourceManagerHelpers.h"
++
++extern s32 EEE_IsFieldResident(Actor* actor);
+ 
+ #define FLAGS (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED)
+ 
+@@ -500,6 +502,14 @@
+     Math_StepToF(&this->actor.world.pos.z, player->actor.world.pos.z, 3.0f);
+ 
+     if (this->timer == 0x1E) {
++        if (EEE_IsFieldResident(&this->actor)) {
++            player->actor.world.pos.y = this->actor.home.pos.y;
++            player->stateFlags2 &= ~PLAYER_STATE2_GRABBED_BY_ENEMY;
++            this->actor.world.pos.y = player->actor.world.pos.y;
++            this->actor.parent = NULL;
++            EnWallmas_SetupWalk(this);
++            return;
++        }
+         Sfx_PlaySfxCentered(NA_SE_OC_ABYSS);
+         Play_TriggerRespawn(play);
+     }
+--- a/soh/src/overlays/actors/ovl_En_Torch2/z_en_torch2.c
++++ b/soh/src/overlays/actors/ovl_En_Torch2/z_en_torch2.c
+@@ -7,6 +7,8 @@
+ #include "z_en_torch2.h"
+ #include "objects/object_torch2/object_torch2.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
++
++extern s32 EEE_IsFieldResident(Actor* actor);
+ 
+ #define FLAGS                                                                                 \
+     (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED | \
+@@ -130,7 +132,7 @@
+ 
+     // Change Dark Link to regular enemy instead of boss with enemy randomizer and crowd control.
+     // This way Dark Link will be considered for "clear enemy" rooms properly.
+-    if (CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
++    if (EEE_IsFieldResident(thisx) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
+         (CVarGetInteger(CVAR_REMOTE_CROWD_CONTROL("Enabled"), 0))) {
+         Actor_ChangeCategory(play, &play->actorCtx, thisx, ACTORCAT_ENEMY);
+     }
+--- a/soh/src/overlays/actors/ovl_En_Clear_Tag/z_en_clear_tag.c
++++ b/soh/src/overlays/actors/ovl_En_Clear_Tag/z_en_clear_tag.c
+@@ -4,6 +4,8 @@
+ 
+ #include "soh/frame_interpolation.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
++
++extern s32 EEE_IsFieldResident(Actor* actor);
+ 
+ #define FLAGS                                                                                 \
+     (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED | \
+@@ -262,7 +264,7 @@
+ 
+         // Change Arwing to regular enemy instead of boss with enemy randomizer and crowd control.
+         // This way Arwings will be considered for "clear enemy" rooms properly.
+-        if (CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
++        if (EEE_IsFieldResident(thisx) || CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
+             (CVarGetInteger(CVAR_REMOTE_CROWD_CONTROL("Enabled"), 0))) {
+             Actor_ChangeCategory(play, &play->actorCtx, thisx, ACTORCAT_ENEMY);
+         }
+--- a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
++++ b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
+@@ -1496,3 +1496,12 @@
+ 
+     return false;
+ }
++
++s32 EEE_Navigate_Wf(Actor* actor, s32 vault) {
++    EnWf* this = (EnWf*)actor;
++    const s32 allowed = this->actionFunc == EnWf_Wait || this->actionFunc == EnWf_RunAtPlayer || this->actionFunc == EnWf_Sidestep;
++    if (vault && allowed) {
++        Animation_MorphToPlayOnce(&this->skelAnime, &gWolfosBackflippingAnim, -2.0f);
++    }
++    return allowed;
++}
