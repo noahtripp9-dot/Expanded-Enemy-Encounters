@@ -332,7 +332,8 @@ bool Walking(int id, int params) {
 }
 
 bool Mobile(const FieldMember& member) {
-    return Walking(member.variant.actor, member.variant.params) || Flying(member.variant.actor);
+    return Walking(member.variant.actor, member.variant.params) || Flying(member.variant.actor) ||
+           member.variant.actor == ACTOR_EN_TORCH2;
 }
 
 void StoreLiveState() {

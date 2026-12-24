@@ -623,16 +623,17 @@
      }
 --- a/soh/src/overlays/actors/ovl_En_Torch2/z_en_torch2.c
 +++ b/soh/src/overlays/actors/ovl_En_Torch2/z_en_torch2.c
-@@ -7,6 +7,8 @@
- #include "z_en_torch2.h"
+@@ -8,6 +8,9 @@
  #include "objects/object_torch2/object_torch2.h"
  #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
-+
-+extern s32 EEE_IsFieldResident(Actor* actor);
  
++extern s32 EEE_IsFieldResident(Actor* actor);
++
++extern s32 EEE_FieldEngaged(Actor* actor);
  #define FLAGS                                                                                 \
      (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED | \
-@@ -130,7 +132,7 @@
+      ACTOR_FLAG_DRAW_CULLING_DISABLED)
+@@ -130,7 +133,7 @@
  
      // Change Dark Link to regular enemy instead of boss with enemy randomizer and crowd control.
      // This way Dark Link will be considered for "clear enemy" rooms properly.
@@ -641,6 +642,15 @@
          (CVarGetInteger(CVAR_REMOTE_CROWD_CONTROL("Enabled"), 0))) {
          Actor_ChangeCategory(play, &play->actorCtx, thisx, ACTORCAT_ENEMY);
      }
+@@ -265,7 +268,7 @@
+             this->skelAnime.playSpeed = 0.0f;
+             this->actor.world.pos.x = (Math_SinS(this->actor.world.rot.y) * 25.0f) + sSpawnPoint.x;
+             this->actor.world.pos.z = (Math_CosS(this->actor.world.rot.y) * 25.0f) + sSpawnPoint.z;
+-            if ((this->actor.xzDistToPlayer <= 120.0f) || Actor_IsTargeted(play, &this->actor) ||
++            if (EEE_FieldEngaged(&this->actor) || (this->actor.xzDistToPlayer <= 120.0f) || Actor_IsTargeted(play, &this->actor) ||
+                 (attackItem != NULL)) {
+                 if (attackItem != NULL) {
+                     sDodgeRollState = 1;
 --- a/soh/src/overlays/actors/ovl_En_Clear_Tag/z_en_clear_tag.c
 +++ b/soh/src/overlays/actors/ovl_En_Clear_Tag/z_en_clear_tag.c
 @@ -4,6 +4,8 @@
@@ -661,6 +671,15 @@
              (CVarGetInteger(CVAR_REMOTE_CROWD_CONTROL("Enabled"), 0))) {
              Actor_ChangeCategory(play, &play->actorCtx, thisx, ACTORCAT_ENEMY);
          }
+@@ -479,7 +481,7 @@
+ 
+                     // Introduce a range requirement in Enemy Rando so Arwings don't shoot the player from
+                     // across the map. Especially noticeable in big maps like Lake Hylia and Hyrule Field.
+-                    uint8_t enemyRandoShootLaser = !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
++                    uint8_t enemyRandoShootLaser = (!EEE_IsFieldResident(&this->actor) && !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) ||
+                                                    this->actor.xzDistToPlayer < 1000.0f;
+ 
+                     // Check if the Arwing should fire its laser.
 --- a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
 +++ b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
 @@ -1496,3 +1496,12 @@
