@@ -1,7 +1,7 @@
 diff --git a/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp b/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp
 --- a/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp
 +++ b/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp
-@@ -275,5 +275,34 @@
+@@ -275,5 +275,46 @@
  }
  
 -static std::vector<EnemyEntry> selectedEnemyList;
@@ -24,6 +24,18 @@ diff --git a/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp b/soh/soh/Enhan
 +    return ARRAY_COUNT(randomizedEnemySpawnTable);
 +}
 +
++extern "C" const char* EEE_GetRandomizerVariant(int index, s16* actorId, s16* params) {
++    if (index < 0 || index >= EEE_RandomizerVariantCount()) {
++        return nullptr;
++    }
++    const auto& entry = randomizedEnemySpawnTable[index];
++    if (actorId != nullptr) {
++        *actorId = entry.id;
++        *params = entry.params;
++    }
++    return entry.name;
++}
++
 +extern "C" bool EEE_ResolveRandomizerVariant(s16 actorId, s16 params, s16 scene, s8 room, s16* height) {
 +    for (const auto& entry : randomizedEnemySpawnTable) {
 +        if (entry.id == actorId && entry.params == params && IsEnemyAllowedToSpawn(scene, room, entry)) {
@@ -37,7 +49,7 @@ diff --git a/soh/soh/Enhancements/ExtraModes/EnemyRandomizer.cpp b/soh/soh/Enhan
 +static std::vector<EnemyEntry> selectedEnemyList;
  
  void GetSelectedEnemies() {
-@@ -465,30 +494,5 @@
+@@ -465,30 +506,5 @@
          *rotX = 0;
  
 -        switch (*actorId) {

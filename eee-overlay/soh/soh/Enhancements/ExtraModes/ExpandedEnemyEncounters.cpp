@@ -1,6 +1,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <spdlog/spdlog.h>
 #include <libultraship/bridge.h>
 #include "functions.h"
@@ -18,6 +19,7 @@
 
 extern "C" PlayState* gPlayState;
 extern "C" int EEE_RandomizerVariantCount();
+extern "C" const char* EEE_GetRandomizerVariant(int index, s16* actorId, s16* params);
 extern "C" bool EEE_ResolveRandomizerVariant(s16 actorId, s16 params, s16 scene, s8 room, s16* height);
 
 extern "C" void DoorShutter_WaitClear(DoorShutter* door, PlayState* play);
@@ -92,6 +94,14 @@ constexpr Vec3f FieldIronKnuckleSite{-850.0f, 180.0f, 5700.0f};
 bool ironKnuckleSpawned = false;
 Actor* ironKnuckle = nullptr;
 constexpr char DensitySetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Density");
+constexpr const char* FieldSlotSettings[] = {
+    CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldSlot1"),
+    CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldSlot2"),
+};
+constexpr int FieldUsePreset = 0;
+constexpr int FieldEmpty = 1;
+constexpr int FieldFirstVariant = 2;
+int fieldChoices[2]{};
 constexpr int FireTempleTorchSlugRoom = 15;
 constexpr int ForestChestRoom = 6;
 constexpr int ForestChestFlag = 0;
@@ -143,8 +153,28 @@ struct TrackedGuay {
     Actor* actor = nullptr;
     bool defeated = false;
 };
-TrackedGuay regionalGuays[GuayCap];
-Actor* trailExtras[2 * TrailCapPerSpecies]{};
+TrackedGuay regionalGuays[2 * EEE::MaxDensity];
+Actor* pursuitExtras[2 * EEE::MaxDensity]{};
+
+EnemyVariant ResolveFieldChoice(int choice, const EnemyVariant& preset) {
+    if (choice == FieldEmpty) {
+        return {};
+    }
+    if (choice < FieldFirstVariant) {
+        return preset;
+    }
+    EnemyVariant variant{};
+    variant.name = EEE_GetRandomizerVariant(choice - FieldFirstVariant, &variant.actor, &variant.catalogParams);
+    if (variant.name == nullptr) {
+        return preset;
+    }
+    variant.params = variant.catalogParams;
+    if (variant.actor == ACTOR_EN_WF || variant.actor == ACTOR_EN_IK) {
+        // Standalone encounters must not depend on a scene switch.
+        variant.params -= 256;
+    }
+    return variant;
+}
 
 EEE::VisitBudget budget;
 
@@ -180,7 +210,7 @@ void ResetVisit() {
     for (auto& actor : smokeActors) {
         actor = nullptr;
     }
-    for (auto& extra : trailExtras) {
+    for (auto& extra : pursuitExtras) {
         extra = nullptr;
     }
     ironKnuckleSpawned = false;
@@ -250,16 +280,28 @@ bool FindPosition(PlayState* play, const Vec3f& origin, int attempt, Vec3f& pos,
     return true;
 }
 
-bool FindFieldPosition(PlayState* play, const Vec3f& origin, EEE::SpawnSlot slot, int attempt, Vec3f& pos) {
+bool FindFieldPosition(PlayState* play, const Vec3f& origin, const EnemyVariant& variant, float height, int attempt,
+                       Vec3f& pos) {
     // Keep Wolfos within their 240-unit emergence distance. Try every direction for each species.
-    const bool wolfos = slot == EEE::SpawnSlot::Secondary;
+    const bool wolfos = variant.actor == ACTOR_EN_WF;
     const float outer = wolfos ? 0.66f : 1.0f;
     const float inner = wolfos ? 0.54f : 0.78f;
     for (float scale : {outer, inner}) {
         for (int offset = 0; offset < 8; ++offset) {
-            if (FindPosition(play, origin, attempt % 8 + offset, pos, scale)) {
-                return true;
+            if (!FindPosition(play, origin, attempt % 8 + offset, pos, scale)) {
+                continue;
             }
+            if (height > 0.0f) {
+                Vec3f from{pos.x, pos.y + 15.0f, pos.z};
+                pos.y += height;
+                Vec3f hit{};
+                CollisionPoly* poly = nullptr;
+                if (BgCheck_AnyLineTest2(&play->colCtx, &from, &pos, &hit, &poly, true, true, true, false) ||
+                    BgCheck_SphVsFirstPoly(&play->colCtx, &pos, 40.0f)) {
+                    continue;
+                }
+            }
+            return true;
         }
     }
     return false;
@@ -586,8 +628,15 @@ void Update() {
 
     const bool enabled = CVarGetInteger(EnabledSetting, 0) != 0;
     const int density = CVarGetInteger(DensitySetting, 1);
-    const int primary = EEE::CountAtDensity(enabled, density, encounter->primary.cap);
-    const int secondary = EEE::CountAtDensity(enabled, density, encounter->secondary.cap);
+    const bool atField = play->sceneNum == SCENE_HYRULE_FIELD;
+    const EnemyVariant fieldPrimary = atField ? ResolveFieldChoice(fieldChoices[0], *encounter->primary.variant)
+                                             : EnemyVariant{};
+    const EnemyVariant fieldSecondary = atField ? ResolveFieldChoice(fieldChoices[1], *encounter->secondary.variant)
+                                               : EnemyVariant{};
+    const int primary = EEE::CountAtDensity(enabled && (!atField || fieldPrimary.name != nullptr), density,
+                                           encounter->primary.cap);
+    const int secondary = EEE::CountAtDensity(enabled && (!atField || fieldSecondary.name != nullptr), density,
+                                             encounter->secondary.cap);
     if (encounter->kind == EncounterKind::ClearShutter) {
         UpdateGateTrial(play, primary > 0);
         return;
@@ -605,7 +654,6 @@ void Update() {
         (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, room) || !CanAddEnemy(play)) {
         return;
     }
-    const bool atField = play->sceneNum == SCENE_HYRULE_FIELD;
     const bool regional = encounter->kind == EncounterKind::Overworld && !atField &&
                           play->sceneNum != SCENE_LAKE_HYLIA;
     const bool atFireTemple = encounter->kind == EncounterKind::DungeonLobby;
@@ -622,7 +670,8 @@ void Update() {
 
     const auto trySpawn = [&](EEE::SpawnSlot slot, int attempt) {
         const auto& definition = slot == EEE::SpawnSlot::Primary ? encounter->primary : encounter->secondary;
-        const EnemyVariant& variant = *definition.variant;
+        const EnemyVariant& variant = atField ? (slot == EEE::SpawnSlot::Primary ? fieldPrimary : fieldSecondary)
+                                              : *definition.variant;
         const bool trace = ActiveSmokeCase() != nullptr && attempt < 2;
         s16 spawnHeight;
         if (!EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum, room, &spawnHeight)) {
@@ -633,7 +682,7 @@ void Update() {
             return false;
         }
         Vec3f pos{};
-        const bool placed = atField ? FindFieldPosition(play, origin, slot, attempt, pos)
+        const bool placed = atField ? FindFieldPosition(play, origin, variant, spawnHeight, attempt, pos)
                             : regional ? FindRegionalPosition(play, origin, variant, spawnHeight, attempt, pos)
                                        : FindPosition(play, origin, attempt, pos);
         if (!placed) {
@@ -670,8 +719,10 @@ void Update() {
         if (atFireTemple) {
             lobbyStalfos.actor = extra;
         }
-        if (extra != nullptr && play->sceneNum == SCENE_DEATH_MOUNTAIN_TRAIL) {
-            for (auto& tracked : trailExtras) {
+        const bool usesPursuit = play->sceneNum == SCENE_DEATH_MOUNTAIN_TRAIL ||
+                                 (atField && variant.actor == RedTektite.actor && variant.params == RedTektite.params);
+        if (extra != nullptr && usesPursuit) {
+            for (auto& tracked : pursuitExtras) {
                 if (tracked == nullptr) {
                     tracked = extra;
                     break;
@@ -845,7 +896,7 @@ void RegisterHooks() {
                 actor = nullptr;
             }
         }
-        for (auto& extra : trailExtras) {
+        for (auto& extra : pursuitExtras) {
             if (extra == destroyed) {
                 extra = nullptr;
             }
@@ -868,7 +919,14 @@ void RegisterHooks() {
             }
         }
     });
-    COND_HOOK(OnSceneInit, true, [](int16_t) { ResetVisit(); });
+    COND_HOOK(OnSceneInit, true, [](int16_t scene) {
+        ResetVisit();
+        if (scene == SCENE_HYRULE_FIELD) {
+            for (int slot = 0; slot < ARRAY_COUNT(fieldChoices); ++slot) {
+                fieldChoices[slot] = CVarGetInteger(FieldSlotSettings[slot], FieldUsePreset);
+            }
+        }
+    });
     COND_HOOK(OnPlayDestroy, true, []() { ResetVisit(); });
     COND_HOOK(OnGameFrameUpdate, true, Update);
     COND_HOOK(OnGameFrameUpdate, ActiveSmokeCase() != nullptr, UpdateLocalSmoke);
@@ -885,8 +943,23 @@ void RegisterWidgets() {
         .CVar(DensitySetting)
         .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxDensity).DefaultValue(1)
                      .Format("%d")
-                     .Tooltip("Hyrule Field adds up to four of each species. Other supported overworld areas cap "
+                     .Tooltip("Hyrule Field adds up to four per slot. Other supported overworld areas cap "
                               "at two per species. Supported dungeon rooms cap at one extra."));
+    static const auto fieldOptions = [] {
+        std::map<int32_t, const char*> options{{FieldUsePreset, "Preset"}, {FieldEmpty, "Empty"}};
+        for (int index = 0; index < EEE_RandomizerVariantCount(); ++index) {
+            options.emplace(FieldFirstVariant + index, EEE_GetRandomizerVariant(index, nullptr, nullptr));
+        }
+        return options;
+    }();
+    for (int slot = 0; slot < ARRAY_COUNT(fieldChoices); ++slot) {
+        SohGui::mSohMenu->AddWidget(path, slot == 0 ? "EEE Hyrule Field Slot 1" : "EEE Hyrule Field Slot 2",
+                                   WIDGET_CVAR_COMBOBOX)
+            .CVar(FieldSlotSettings[slot])
+            .Options(UIWidgets::ComboboxOptions().DefaultIndex(FieldUsePreset).ComboMap(fieldOptions)
+                         .Tooltip(slot == 0 ? "Preset: Stalfos. Changes apply on the next adult Hyrule Field visit."
+                                            : "Preset: Wolfos. Changes apply on the next adult Hyrule Field visit."));
+    }
     SohGui::mSohMenu->AddWidget(path, "EEE Field Iron Knuckle", WIDGET_CVAR_CHECKBOX)
         .CVar(IronKnuckleSetting)
         .Options(UIWidgets::CheckboxOptions().DefaultValue(false)
@@ -937,14 +1010,15 @@ extern "C" void EEE_AdjustLocalSmokeStick(PlayState* play, f32* magnitude, s16* 
 }
 
 extern "C" s32 EEE_TrailShouldPursue(Actor* actor, PlayState* play) {
-    if (play->sceneNum != SCENE_DEATH_MOUNTAIN_TRAIL || actor->xzDistToPlayer > 500.0f ||
+    if ((play->sceneNum != SCENE_DEATH_MOUNTAIN_TRAIL && play->sceneNum != SCENE_HYRULE_FIELD) ||
+        actor->xzDistToPlayer > 500.0f ||
         std::fabs(actor->yDistToPlayer) > 75.0f || (actor->bgCheckFlags & 1) == 0 ||
         play->roomCtx.status != 0 || play->transitionTrigger != TRANS_TRIGGER_OFF ||
         play->transitionMode != TRANS_MODE_OFF || play->csCtx.state != CS_STATE_IDLE) {
         return false;
     }
     bool tracked = false;
-    for (const auto* extra : trailExtras) {
+    for (const auto* extra : pursuitExtras) {
         tracked = tracked || extra == actor;
     }
     Player* player = GET_PLAYER(play);
