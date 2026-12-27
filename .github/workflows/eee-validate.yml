@@ -1,0 +1,47 @@
+name: EEE lightweight validation
+on:
+  push:
+    branches: [eee/prototype-0.3, eee/prototype-x]
+    paths: ['eee-overlay/**', 'tests/**', 'ci/**', '.github/workflows/**']
+  pull_request:
+    branches: [eee/prototype-0.3, eee/prototype-x]
+    paths: ['eee-overlay/**', 'tests/**', 'ci/**', '.github/workflows/**']
+permissions:
+  contents: read
+concurrency:
+  group: eee-validation-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        path: source
+        persist-credentials: false
+    - name: Validate track and CI helpers
+      env:
+        EXPECTED_BRANCH: ${{ github.base_ref || github.ref_name }}
+      run: |
+        python3 - <<'PY'
+        import json, os
+        from pathlib import Path
+        marker=json.loads(Path("source/ci/track.json").read_text())
+        assert marker["branch"] == os.environ["EXPECTED_BRANCH"]
+        assert marker["track"] in ("field","boss")
+        PY
+        python3 -m unittest discover -s source/tests -p 'test_ci_*.py'
+    - name: Checkout pinned engine without build dependencies
+      uses: actions/checkout@v6
+      with:
+        repository: SenianBlast/Shipwright
+        ref: 93723ea26d89a7ad2562c3e1111f04f388815d7d
+        path: engine
+        persist-credentials: false
+    - name: Test encounter policy
+      run: |
+        g++ -std=c++17 -Wall -Wextra -Werror -Isource/eee-overlay/soh/soh/Enhancements/ExtraModes source/tests/eee-visit-test.cpp -o /tmp/eee-policy
+        /tmp/eee-policy
+    - name: Apply all patches and check structure and roster
+      run: python3 source/ci/validate_overlay.py --source source --engine engine
