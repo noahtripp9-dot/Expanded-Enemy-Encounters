@@ -12,7 +12,14 @@ static_assert(EEE::CountAtDensity(true, 4, 1) == 1);
 static_assert(EEE::FieldEnemyTarget(1) == 6);
 static_assert(EEE::FieldEnemyTarget(6) == 36);
 static_assert(EEE::FieldEnemyTarget(10) == 60);
-static_assert(EEE::ActiveLimit == 25);
+static_assert(EEE::DefaultActiveLimit == 25);
+static_assert(EEE::ActiveLimit(0) == 1);
+static_assert(EEE::ActiveLimit(61) == 60);
+static_assert(EEE::CanAdmit(24, 1, EEE::DefaultActiveLimit));
+static_assert(!EEE::CanAdmit(25, 1, EEE::DefaultActiveLimit));
+static_assert(!EEE::CanAdmit(25, 1, 1));
+static_assert(EEE::CanAdmit(59, 1, 60));
+static_assert(!EEE::CanAdmit(59, 2, 60));
 static_assert(!EEE::UniqueVariant(13) && EEE::UniqueVariant(2));
 static_assert(EEE::FieldBossCount(1) == 1 && EEE::FieldBossCount(4) == 3 && EEE::FieldBossCount(10) == 5);
 

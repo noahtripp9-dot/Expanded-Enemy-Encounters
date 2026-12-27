@@ -14,7 +14,14 @@ constexpr int DifficultyLevel(int level) {
 
 constexpr int EngagementCount = 6;
 constexpr int FighterLimit = 6;
-constexpr int ActiveLimit = 25;
+constexpr int DefaultActiveLimit = 25;
+constexpr int MaxActiveLimit = 60;
+constexpr int ActiveLimit(int value) {
+    return value < 1 ? 1 : (value > MaxActiveLimit ? MaxActiveLimit : value);
+}
+constexpr bool CanAdmit(int reserved, int cost, int limit) {
+    return reserved + cost <= ActiveLimit(limit);
+}
 constexpr bool FighterSlot(int slot) {
     return slot == 0 || slot == 2 || slot == 4 || slot == 6 || slot == 8 || slot == 9;
 }
@@ -171,6 +178,55 @@ constexpr FieldSite Residents[] = {
     {"Kakariko approach", 1830, -11, 2370, 8960, 51},
     {"Kakariko approach", 2780, 64, 2560, 8960, 49},
 };
+
+// Pilot slots sampled against the staged collision. Runtime floor and occupancy checks still apply.
+constexpr FieldSite RiverResidents[] = {
+    {"River lower bank", -1475, 100, 245, 0, 37},
+    {"River lower bank", -1145, 100, -250, 0, 25},
+    {"River lower bank", -1695, 100, -250, 0, 37},
+    {"River lower bank", -1475, 100, 740, 0, 42},
+    {"River lower bank", -1420, 101, -85, 0, 51},
+    {"River lower bank", -1695, 100, 25, 0, 16},
+    {"River lower bank", -1585, 100, 520, 0, 14},
+    {"River lower bank", -1695, 100, 300, 0, 25},
+    {"River lower bank", -1530, 100, 80, 0, 37},
+    {"River lower bank", -1475, 100, -250, 0, 51},
+    {"River upper terrace", 660, 570, -570, 16384, 37},
+    {"River upper terrace", 825, 570, -1120, 16384, 25},
+    {"River upper terrace", 330, 570, -240, 16384, 37},
+    {"River upper terrace", 990, 570, -460, 16384, 42},
+    {"River upper terrace", 550, 570, -350, 16384, 51},
+    {"River upper terrace", 770, 570, -350, 16384, 16},
+    {"River upper terrace", 880, 570, -625, 16384, 14},
+    {"River upper terrace", 385, 570, -350, 16384, 25},
+    {"River upper terrace", 495, 570, -460, 16384, 37},
+    {"River upper terrace", 495, 570, -240, 16384, 51},
+};
+static_assert(sizeof(RiverResidents) / sizeof(FieldSite) == 2 * MaxDifficulty);
+
+constexpr FieldSite ValleyResidents[] = {
+    {"Valley east shoulder", 890, 38, -410, 16384, 22},
+    {"Valley east shoulder", 505, 32, -795, 16384, 25},
+    {"Valley east shoulder", 1220, 33, -135, 16384, 22},
+    {"Valley east shoulder", 725, 34, -25, 16384, 39},
+    {"Valley east shoulder", 890, 94, -795, 16384, 51},
+    {"Valley east shoulder", 615, 43, -520, 16384, 25},
+    {"Valley east shoulder", 945, 32, -135, 16384, 22},
+    {"Valley east shoulder", 1110, 38, -355, 16384, 16},
+    {"Valley east shoulder", 725, 34, -245, 16384, 22},
+    {"Valley east shoulder", 725, 65, -685, 16384, 51},
+    {"Valley west approach", -2280, 120, -435, -16384, 22},
+    {"Valley west approach", -3050, 204, -270, -16384, 25},
+    {"Valley west approach", -1565, 27, -765, -16384, 22},
+    {"Valley west approach", -1730, 86, -160, -16384, 39},
+    {"Valley west approach", -2610, 147, -215, -16384, 51},
+    {"Valley west approach", -1950, 83, -655, -16384, 25},
+    {"Valley west approach", -2060, 121, -160, -16384, 22},
+    {"Valley west approach", -1565, 46, -435, -16384, 16},
+    {"Valley west approach", -2830, 178, -435, -16384, 22},
+    {"Valley west approach", -1895, 94, -380, -16384, 51},
+};
+static_assert(sizeof(ValleyResidents) / sizeof(FieldSite) == 2 * MaxDifficulty);
 
 constexpr FieldSite Commanders[] = {
     {"East of Lon Lon Ranch", -850, 180, 5700, 0, 9}, // Iron Knuckle (Black)

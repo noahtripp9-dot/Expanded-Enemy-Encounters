@@ -101,6 +101,7 @@ constexpr char EnabledSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Enab
 constexpr char ModeSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Mode");
 constexpr char FieldBossesSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldBosses");
 constexpr char LegacyIronKnuckleSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldIronKnuckle");
+constexpr char ActiveLimitSetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.ActiveEnemyLimit");
 constexpr char DensitySetting[] = CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Density");
 constexpr const char* LegacySlotSettings[] = {
     CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldSlot1"),
@@ -207,8 +208,6 @@ struct Encounter {
 constexpr Encounter Encounters[] = {
     {SCENE_LAKE_HYLIA, 0, EncounterKind::Overworld, {&Stalfos, 2}, {}},
     {SCENE_DEATH_MOUNTAIN_TRAIL, 0, EncounterKind::Overworld, {&RedTektite, TrailCapPerSpecies}, {&TorchSlug, TrailCapPerSpecies}},
-    {SCENE_GERUDO_VALLEY, 0, EncounterKind::Overworld, {&Guay, GuayCap}, {}},
-    {SCENE_ZORAS_RIVER, 0, EncounterKind::Overworld, {&RedTektite, 2}, {&Guay, GuayCap}},
     {SCENE_SACRED_FOREST_MEADOW, 0, EncounterKind::Overworld, {&DekuBaba, 2}, {&Wolfos, 2}},
     {SCENE_DESERT_COLOSSUS, 0, EncounterKind::Overworld, {&Keese, 2}, {&RedTektite, 2}},
     {SCENE_FIRE_TEMPLE, 0, EncounterKind::DungeonLobby, {&Stalfos, 1}, {}},
@@ -247,6 +246,33 @@ Mode ConfiguredMode() {
     return legacyCustom ? Mode::CustomPresets : Mode::WorldPresets;
 }
 
+struct ResidentRegion {
+    int scene;
+    int room;
+    const char* name;
+    const char* key;
+    const EEE::FieldSite* sites;
+    int groups;
+    bool hasBosses;
+};
+constexpr ResidentRegion ResidentRegions[] = {
+    {SCENE_HYRULE_FIELD, 0, "Hyrule Field", "HyruleField", EEE::Residents, EEE::EngagementCount, true},
+    {SCENE_ZORAS_RIVER, 0, "Zora's River", "ZorasRiver", EEE::RiverResidents, 2, false},
+    {SCENE_GERUDO_VALLEY, 0, "Gerudo Valley", "GerudoValley", EEE::ValleyResidents, 2, false},
+};
+
+const ResidentRegion* RegionForScene(int scene) {
+    for (const auto& region : ResidentRegions) {
+        if (region.scene == scene) return &region;
+    }
+    return nullptr;
+}
+
+bool InRegionPreset(const ResidentRegion& region, int variant) {
+    const auto* end = region.sites + region.groups * EEE::MaxDifficulty;
+    return std::any_of(region.sites, end, [&](const EEE::FieldSite& site) { return site.variant == variant; });
+}
+
 std::string FieldRosterSetting(int index) {
     return CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Custom.HyruleField.Enemy") + std::to_string(index);
 }
@@ -276,11 +302,18 @@ void MigrateCustomRoster() {
     CVarSetInteger(version,14);
     CVarSave();
 }
-bool InCustomRoster(int index, const EnemyVariant&) {
-    return CVarGetInteger(FieldRosterSetting(index).c_str(),0)!=0;
-}
 std::string BossSetting(int site) {
     return CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldBossSite") + std::to_string(site);
+}
+
+std::string RegionRosterSetting(const ResidentRegion& region, int index) {
+    if (region.hasBosses) return FieldRosterSetting(index);
+    return CVAR_ENHANCEMENT("ExpandedEnemyEncounters.Custom.") + std::string(region.key) + ".Enemy" + std::to_string(index);
+}
+
+bool RegionRosterSelected(const ResidentRegion& region, int index) {
+    const bool initial = !region.hasBosses && InRegionPreset(region, index);
+    return CVarGetInteger(RegionRosterSetting(region, index).c_str(), initial) != 0;
 }
 
 bool BossChoice(int variant) {
@@ -290,13 +323,17 @@ bool BossChoice(int variant) {
             EEE::Catalog[variant].role == EEE::Role::Heavy);
 }
 
-unsigned long long Configuration() {
+unsigned long long Configuration(const ResidentRegion& region) {
     unsigned long long hash=1469598103934665603ULL;
     const auto mix=[&](int value){hash^=static_cast<unsigned int>(value);hash*=1099511628211ULL;};
     mix(static_cast<int>(ConfiguredMode())); mix(CVarGetInteger(DensitySetting,5));
-    mix(CVarGetInteger(FieldBossesSetting,CVarGetInteger(LegacyIronKnuckleSetting,0)));
-    for(int i=0;i<EEE_RandomizerVariantCount();++i)mix(CVarGetInteger(FieldRosterSetting(i).c_str(),0));
-    for (int i = 0; i < EEE::MaxFieldBosses; ++i) mix(CVarGetInteger(BossSetting(i).c_str(), EEE::Commanders[i].variant));
+    for (int i = 0; i < EEE_RandomizerVariantCount(); ++i) mix(RegionRosterSelected(region, i));
+    if (region.hasBosses) {
+        mix(CVarGetInteger(FieldBossesSetting, CVarGetInteger(LegacyIronKnuckleSetting, 0)));
+        for (int i = 0; i < EEE::MaxFieldBosses; ++i) {
+            mix(CVarGetInteger(BossSetting(i).c_str(), EEE::Commanders[i].variant));
+        }
+    }
     return hash;
 }
 
@@ -595,9 +632,10 @@ void TrackExtra(PlayState* play, Actor* extra, const EnemyVariant& variant) {
     }
 }
 
-void PrepareFieldVisit(PlayState* play, int room, Mode mode) {
+void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode) {
     fieldVisit.prepared = true;
-    fieldVisit.configuration = Configuration();
+    fieldVisit.configuration = Configuration(region);
+    const int room = region.room;
     visitScene = play->sceneNum;
     fieldVisit.difficulty = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5));
     if (EEE_RandomizerVariantCount() != ARRAY_COUNT(EEE::Catalog)) {
@@ -611,7 +649,7 @@ void PrepareFieldVisit(PlayState* play, int room, Mode mode) {
             SPDLOG_ERROR("[EEE field] Catalog mismatch at {}", i);
             return;
         }
-        if (mode == Mode::CustomPresets && InCustomRoster(i, variant)) {
+        if (mode == Mode::CustomPresets && RegionRosterSelected(region, i)) {
             s16 height;
             if (EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum, room, &height)) {
                 pool.push_back(i);
@@ -632,7 +670,7 @@ void PrepareFieldVisit(PlayState* play, int room, Mode mode) {
                 }
             }
         }
-        member.scene = SCENE_HYRULE_FIELD;
+        member.scene = region.scene;
         if (!EEE_ResolveRandomizerVariant(member.variant.actor, member.variant.catalogParams, play->sceneNum,
                                           room, &member.height)) {
             SPDLOG_WARN("[EEE field] Skipping incompatible {}", member.variant.name);
@@ -643,14 +681,14 @@ void PrepareFieldVisit(PlayState* play, int room, Mode mode) {
         member.assigned = {static_cast<float>(site.x), static_cast<float>(site.y), static_cast<float>(site.z)};
     };
     const bool custom = mode == Mode::CustomPresets;
-    for (int group = 0; group < EEE::EngagementCount; ++group) {
+    for (int group = 0; group < region.groups; ++group) {
         int distribution[std::size(EEE::Catalog)]{};
         int fighters = 0;
         int fighterAllowance = 0;
         for (int index = 0; index < fieldVisit.difficulty; ++index) {
             fighterAllowance += EEE::FighterSlot(index);
             const int slot = group * EEE::MaxDifficulty + index;
-            const auto& site = EEE::Residents[slot];
+            const auto& site = region.sites[slot];
             int selected = custom ? -1 : site.variant;
             for (size_t i = 0; custom && i < pool.size(); ++i) {
                 const int variant = pool[(group + i) % pool.size()];
@@ -669,7 +707,7 @@ void PrepareFieldVisit(PlayState* play, int room, Mode mode) {
             ++fieldVisit.count;
         }
     }
-    const int bosses = FieldBossesEnabled() ? EEE::FieldBossCount(fieldVisit.difficulty) : 0;
+    const int bosses = region.hasBosses && FieldBossesEnabled() ? EEE::FieldBossCount(fieldVisit.difficulty) : 0;
     for (int i = 0; i < bosses; ++i) {
         const auto& site = EEE::Commanders[i];
         const int configured = CVarGetInteger(BossSetting(i).c_str(), site.variant);
@@ -677,19 +715,29 @@ void PrepareFieldVisit(PlayState* play, int room, Mode mode) {
         plan(slot, site, BossChoice(configured) ? configured : site.variant, true);
         fieldVisit.bossCount += fieldVisit.members[slot].site != nullptr;
     }
-    SPDLOG_INFO("[EEE field] Prototype 14.5 level {}: {} of {} residents planned, {} bosses, custom={}",
-                fieldVisit.difficulty, fieldVisit.count, EEE::FieldEnemyTarget(fieldVisit.difficulty),
+    SPDLOG_INFO("[EEE field] Prototype 15 {} level {}: {} of {} residents planned, {} bosses, custom={}",
+                region.name, fieldVisit.difficulty, fieldVisit.count, region.groups * fieldVisit.difficulty,
                 fieldVisit.bossCount, custom);
 }
 
 // Account for distant residents separately from nearby fighters. Leave headroom for native
 // enemies, Link's effects, arrows and spawned children. Never evict a live actor to make room.
-bool FieldCapacity(PlayState* play, const FieldMember& member, const Vec3f& origin) {
+int ReservedResidentCost() {
     int reserved = 0;
     for (const auto& active : fieldVisit.members) {
         if (active.actor != nullptr) reserved += EEE::ActorCost(active.variantIndex);
     }
-    if (reserved + EEE::ActorCost(member.variantIndex) > EEE::ActiveLimit) return false;
+    return reserved;
+}
+
+int ConfiguredActiveLimit() {
+    return EEE::ActiveLimit(CVarGetInteger(ActiveLimitSetting, EEE::DefaultActiveLimit));
+}
+
+bool FieldCapacity(PlayState* play, const FieldMember& member, const Vec3f& origin) {
+    if (!EEE::CanAdmit(ReservedResidentCost(), EEE::ActorCost(member.variantIndex), ConfiguredActiveLimit())) {
+        return false;
+    }
     const auto sword = [](int id) {
         return id == ACTOR_EN_TEST || id == ACTOR_EN_GELDB || id == ACTOR_EN_IK || id == ACTOR_EN_ZF;
     };
@@ -804,14 +852,14 @@ void CheckResident(FieldMember& member, PlayState* play) {
 
 bool ClearSegment(PlayState* play, Vec3f from, Vec3f to);
 
-void UpdateField(PlayState* play, int room, Mode mode) {
+void UpdateField(PlayState* play, const ResidentRegion& region, Mode mode) {
     Player* player = GET_PLAYER(play);
     if (player == nullptr || play->csCtx.state != CS_STATE_IDLE ||
-        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, room)) {
+        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, region.room)) {
         return;
     }
     if (!fieldVisit.prepared) {
-        PrepareFieldVisit(play, room, mode);
+        PrepareFieldVisit(play, region, mode);
     }
     const Vec3f origin = player->actor.world.pos;
     const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
@@ -863,7 +911,8 @@ void UpdateField(PlayState* play, int room, Mode mode) {
         auto& member = *candidates[i];
         if (!FieldCapacity(play, member, origin)) {
             if (!member.capacityDeferred) {
-                SPDLOG_INFO("[EEE capacity] Deferred {} at {}", member.variant.name, member.site->territory);
+                SPDLOG_INFO("[EEE capacity] Deferred {} at {} ({} reserved / {} configured or engine headroom)", member.variant.name,
+                            member.site->territory, ReservedResidentCost(), ConfiguredActiveLimit());
                 member.capacityDeferred = true;
             }
             continue;
@@ -1289,8 +1338,9 @@ void Update() {
         return;
     }
 
+    const auto* region = RegionForScene(play->sceneNum);
     if (fieldVisit.prepared) PursuitFrame(play);
-    if(fieldVisit.prepared && fieldVisit.configuration!=Configuration()) {
+    if (region && fieldVisit.prepared && fieldVisit.configuration != Configuration(*region)) {
         fieldVisit.configurationPending=true;
         bool fighting=false;
         for(const auto& m:fieldVisit.members) if(m.actor && m.alerted && !m.defeated &&
@@ -1309,27 +1359,27 @@ void Update() {
         childOwners.clear(); spawnOwners.clear(); updatingOwner=nullptr; pendingResident=nullptr;
         fieldVisit=FieldVisit{};
         if(ConfiguredMode()!=Mode::Disabled) {
-            PrepareFieldVisit(play,play->roomCtx.curRoom.num,ConfiguredMode());
+            PrepareFieldVisit(play, *region, ConfiguredMode());
             for(int i=0;i<EEE::MaxFieldResidents+EEE::MaxFieldBosses;++i) {
                 fieldVisit.members[i].defeated=defeated[i];
                 if(variants[i]==fieldVisit.members[i].variantIndex) fieldVisit.members[i].savedHealth=health[i];
             }
         } else {
             fieldVisit.prepared = true;
-            fieldVisit.configuration = Configuration();
+            fieldVisit.configuration = Configuration(*region);
             for (int i = 0; i < EEE::MaxFieldResidents + EEE::MaxFieldBosses; ++i) {
                 fieldVisit.members[i].defeated = defeated[i];
                 fieldVisit.members[i].variantIndex = variants[i];
                 fieldVisit.members[i].savedHealth = health[i];
             }
         }
-        SPDLOG_INFO("[EEE config] Applied configuration revision {}",Configuration());
+        SPDLOG_INFO("[EEE config] Applied configuration revision {}", Configuration(*region));
     }
     const int room = play->roomCtx.curRoom.num;
     const Mode mode = ConfiguredMode();
-    if (play->sceneNum == SCENE_HYRULE_FIELD) {
-        if (room == 0 && mode != Mode::Disabled && StandardEncounterAllowed(play)) {
-            UpdateField(play, room, mode);
+    if (region) {
+        if (room == region->room && mode != Mode::Disabled && StandardEncounterAllowed(play)) {
+            UpdateField(play, *region, mode);
         }
         return;
     }
@@ -1661,16 +1711,32 @@ void RegisterHooks() {
 
 void DrawFieldRoster(WidgetInfo&) {
     const bool custom = ConfiguredMode() == Mode::CustomPresets;
-    ImGui::PushID("EEE Hyrule Field roster");
+    ImGui::PushID("EEE overworld roster");
+    static int selectedRegion = 0;
+    static int lastScene = -1;
+    const int currentScene = gPlayState ? gPlayState->sceneNum : -1;
+    if (currentScene != lastScene) {
+        lastScene = currentScene;
+        if (const auto* current = RegionForScene(currentScene)) {
+            selectedRegion = static_cast<int>(current - ResidentRegions);
+        }
+    }
+    if (ImGui::BeginCombo("Region", ResidentRegions[selectedRegion].name)) {
+        for (int i = 0; i < ARRAY_COUNT(ResidentRegions); ++i) {
+            if (ImGui::Selectable(ResidentRegions[i].name, i == selectedRegion)) selectedRegion = i;
+        }
+        ImGui::EndCombo();
+    }
+    const auto& region = ResidentRegions[selectedRegion];
     ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::BeginCombo("##Enemies", "Hyrule Field Enemies", ImGuiComboFlags_HeightLarge)) {
+    if (ImGui::BeginCombo("##Enemies", "Overworld Enemy Roster", ImGuiComboFlags_HeightLarge)) {
         for (int index = 0; index < EEE_RandomizerVariantCount(); ++index) {
             const auto variant = CatalogVariant(index);
-            bool selected = custom ? InCustomRoster(index, variant) : InFieldPreset(variant);
+            bool selected = custom ? RegionRosterSelected(region, index) : InRegionPreset(region, index);
             ImGui::PushID(index);
             ImGui::BeginDisabled(!custom);
             if (ImGui::Checkbox(variant.name, &selected)) {
-                CVarSetInteger(FieldRosterSetting(index).c_str(), selected);
+                CVarSetInteger(RegionRosterSetting(region, index).c_str(), selected);
                 CVarSave();
             }
             ImGui::EndDisabled();
@@ -1680,14 +1746,15 @@ void DrawFieldRoster(WidgetInfo&) {
     }
     if (!custom && ImGui::Button("Copy to Custom")) {
         for (int index = 0; index < EEE_RandomizerVariantCount(); ++index) {
-            CVarSetInteger(FieldRosterSetting(index).c_str(), InFieldPreset(CatalogVariant(index)));
+            CVarSetInteger(RegionRosterSetting(region, index).c_str(), InRegionPreset(region, index));
         }
         CVarSetInteger(ModeSetting, static_cast<int>(Mode::CustomPresets));
         CVarSave();
     }
     const int level = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5));
     ImGui::TextDisabled("%s | up to %d residents + %d bosses", custom ? "Custom" : "Regional formations",
-                        EEE::FieldEnemyTarget(level), FieldBossesEnabled() ? EEE::FieldBossCount(level) : 0);
+                        region.groups * level, region.hasBosses && FieldBossesEnabled() ? EEE::FieldBossCount(level) : 0);
+    ImGui::TextDisabled("EEE active budget: %d / %d reserved", ReservedResidentCost(), ConfiguredActiveLimit());
     if (fieldVisit.configurationPending) ImGui::TextDisabled("Changes pending until nearby combat ends");
     ImGui::PopID();
 }
@@ -1738,6 +1805,12 @@ void RegisterWidgets() {
                      .Format("%d / 10")
                      .Tooltip("Each notch adds a slot per Field engagement. "
                               "in fixed territories. Custom uses the same positions with your selected roster."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Active Enemy Limit", WIDGET_CVAR_SLIDER_INT)
+        .CVar(ActiveLimitSetting)
+        .PreFunc(hideWhenDisabled)
+        .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxActiveLimit).DefaultValue(EEE::DefaultActiveLimit)
+                     .Format("%d")
+                     .Tooltip("Caps new expanded enemies in the Field, River and Valley. Engine headroom still applies. Existing enemies leave normally."));
     SohGui::mSohMenu->AddWidget(path, "EEE Field Bosses", WIDGET_CVAR_CHECKBOX)
         .CVar(FieldBossesSetting)
         .PreFunc(hideWhenDisabled)
@@ -1746,7 +1819,7 @@ void RegisterWidgets() {
                               "Pick the boss for each site below."));
     SohGui::mSohMenu->AddWidget(path, "EEE Field Boss Picker", WIDGET_CUSTOM)
         .PreFunc(hideWhenDisabled).Options(UIWidgets::WidgetOptions()).CustomFunction(DrawBossPicker);
-    SohGui::mSohMenu->AddWidget(path, "Hyrule Field Enemies", WIDGET_CUSTOM)
+    SohGui::mSohMenu->AddWidget(path, "Overworld Enemy Roster", WIDGET_CUSTOM)
         .Options(UIWidgets::WidgetOptions())
         .PreFunc(hideWhenDisabled)
         .CustomFunction(DrawFieldRoster);
