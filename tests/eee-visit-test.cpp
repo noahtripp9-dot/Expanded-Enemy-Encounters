@@ -9,60 +9,25 @@ static_assert(EEE::CountAtDensity(true, 3, 4) == 3);
 static_assert(EEE::CountAtDensity(true, 9, 4) == 4);
 static_assert(EEE::CountAtDensity(true, 4, 2) == 2);
 static_assert(EEE::CountAtDensity(true, 4, 1) == 1);
-static_assert(EEE::FieldEnemyTarget(0) == 12);
-static_assert(EEE::FieldEnemyTarget(1) == 12);
-static_assert(EEE::FieldEnemyTarget(6) == 48 && EEE::FieldEnemyTarget(10) == 76);
-static_assert(EEE::FieldBossCount(3) == 1 && EEE::FieldBossCount(4) == 3);
-static_assert(EEE::FieldBossCount(5) == 3 && EEE::FieldBossCount(6) == 5);
-static_assert(EEE::MajorEncounterMembers(1)==2 && EEE::MajorEncounterMembers(10)==16);
-static_assert(EEE::EncounterMembers(1,10)==10 && EEE::EncounterMembers(0,10)==16);
-static_assert(EEE::CanTraverse(51,EEE::Traversal::Jump));
-static_assert(!EEE::CanTraverse(9,EEE::Traversal::Jump));
-static_assert(!EEE::CanTraverse(56,EEE::Traversal::Drop));
-static_assert(EEE::ActorCost(53) == 8 && EEE::ActorCost(18) == 3);
-static_assert(!EEE::UniqueVariant(13) && EEE::UniqueVariant(2) && !EEE::UniqueVariant(51));
+static_assert(EEE::FieldEnemyTarget(1) == 6);
+static_assert(EEE::FieldEnemyTarget(6) == 36);
+static_assert(EEE::FieldEnemyTarget(10) == 60);
+static_assert(EEE::ActiveLimit == 25);
+static_assert(!EEE::UniqueVariant(13) && EEE::UniqueVariant(2));
+static_assert(EEE::FieldBossCount(1) == 1 && EEE::FieldBossCount(4) == 3 && EEE::FieldBossCount(10) == 5);
 
 void TestField() {
-    int previous=0;
-    for(int level=1;level<=10;++level) {
-        int active=0;
-        for(int region=0;region<6;++region) {
-            const int count=EEE::EncounterMembers(region,level);
-            assert(count>=2 && count<=16);
-            for(int slot=0;slot<count;++slot) {
-                const auto a=EEE::FormationSite(region,slot,count);
-                assert(a.variant>=0 && a.variant<59 && a.variant!=2);
-                // Paired guards face the approach and mirror about the anchor.
-                if(slot%2==1) {
-                    const auto b=EEE::FormationSite(region,slot-1);
-                    assert(a.yaw==b.yaw);
-                    assert((a.x-b.x)*(a.x-b.x)+(a.z-b.z)*(a.z-b.z)>200*200);
-                }
-                ++active;
-            }
-        }
-        assert(active==EEE::FieldEnemyTarget(level) && active>=previous);previous=active;
-        for(int variants=1;variants<=59;++variants) {
-            int counts[59]{};
-            for(int i=0;i<active;++i) ++counts[EEE::CustomIndex(0,i,variants)];
-            for(int i=1;i<variants;++i) assert(counts[i]-counts[0]>=-1 && counts[i]-counts[0]<=1);
+    const int fighters[] = {1, 1, 2, 2, 3, 3, 4, 4, 5, 6};
+    for (int region = 0; region < EEE::EngagementCount; ++region) {
+        int count = 0;
+        for (int slot = 0; slot < EEE::MaxDifficulty; ++slot) {
+            const auto& site = EEE::Residents[region * EEE::MaxDifficulty + slot];
+            assert(site.variant >= 0 && site.variant < 59);
+            assert(EEE::IsFighter(site.variant) == EEE::FighterSlot(slot));
+            count += EEE::IsFighter(site.variant);
+            assert(count == fighters[slot]);
         }
     }
-    for(const auto& site:EEE::Residents) {
-        assert(site.encounter>=0 && site.encounter<6 && site.slot>=0 && site.slot<16);
-        const auto& e=EEE::FieldEncounters[site.encounter];
-        assert((site.x-e.x)*(site.x-e.x)+(site.z-e.z)*(site.z-e.z)<1200*1200);
-    }
-    // A blocked direct edge must select the available detour, never the forbidden edge.
-    const float edges[5][5]={{-1,1,4,-1,-1},{1,-1,-1,1,-1},{4,-1,-1,4,-1},
-                             {-1,1,4,-1,-1},{-1,-1,-1,-1,-1}};
-    const auto cost=[&](int a,int b){return edges[a][b];};
-    const auto heuristic=[](int,int){return 0.0f;};
-    assert(EEE::RouteNext<5>(0,3,cost,heuristic)==1);
-    assert(EEE::RouteNext<5>(0,4,cost,heuristic)==-1);
-    assert(EEE::RouteNext<5>(2,2,cost,heuristic)==2);
-    // Capability/obstacle filtering can disconnect the cheap path and select a legal alternative.
-    assert(EEE::RouteNext<5>(0,3,[&](int a,int b){return a==1 || b==1 ? -1.0f:edges[a][b];},heuristic)==2);
 }
 
 int main() {

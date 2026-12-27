@@ -1,35 +1,25 @@
 #pragma once
-#include <array>
-#include <limits>
 
 namespace EEE {
 enum class SpawnSlot { Primary, Secondary };
 enum class RetryPolicy { Bounded, UntilTarget };
 constexpr int MaxDensity = 4;
 constexpr int MaxDifficulty = 10;
-constexpr int MaxFieldResidents = 96;
+constexpr int MaxFieldResidents = 60;
 constexpr int MaxFieldBosses = 5;
 
 constexpr int DifficultyLevel(int level) {
     return level < 1 ? 1 : (level > MaxDifficulty ? MaxDifficulty : level);
 }
 
-// Major points use the approved curve; smaller footprints cap their population.
-constexpr int MajorEncounterMembers(int level) {
-    constexpr int curve[] = {2,3,4,5,6,8,10,12,14,16};
-    return curve[DifficultyLevel(level)-1];
-}
-constexpr int EncounterMembers(int region, int level) {
-    // Budget from authored usable footprint and template spacing, in game units squared.
-    constexpr int area[]={1820000,1690000,1820000,2080000,2080000,1690000};
-    constexpr int areaPerMember[]={113750,169000,113750,173333,173333,169000};
-    const int cap=area[region]/areaPerMember[region];
-    return MajorEncounterMembers(level) < cap ? MajorEncounterMembers(level) : cap;
+constexpr int EngagementCount = 6;
+constexpr int FighterLimit = 6;
+constexpr int ActiveLimit = 25;
+constexpr bool FighterSlot(int slot) {
+    return slot == 0 || slot == 2 || slot == 4 || slot == 6 || slot == 8 || slot == 9;
 }
 constexpr int FieldEnemyTarget(int level) {
-    int total=0;
-    for(int region=0; region<6; ++region) total+=EncounterMembers(region,level);
-    return total;
+    return EngagementCount * DifficultyLevel(level);
 }
 
 constexpr int FieldBossCount(int level) {
@@ -107,114 +97,80 @@ constexpr RosterEntry Catalog[] = {
     {"Withered Deku Baba", Role::Trap},
 };
 
-enum class EncounterTemplate { Ambush, Bridge, Camp, Patrol, Road, Gate };
+constexpr bool IsFighter(int variant) {
+    return Catalog[variant].role == Role::Armed || Catalog[variant].role == Role::Elite ||
+           variant == 7 || variant == 23 || variant == 31 || variant == 33 ||
+           variant == 41 || variant == 46 || variant == 48;
+}
+
 struct FieldSite {
     const char* territory;
     int x, y, z, yaw;
     int variant;
-    int encounter = -1;
-    int slot = 0;
 };
-struct EncounterDefinition {
-    const char* name;
-    EncounterTemplate layout;
-    int x,y,z,yaw;
-    int forwardX,forwardZ;
-    int halfWidth,halfDepth; // Authored usable footprint, still checked against collision.
-    int core,elite,support;
-};
-constexpr EncounterDefinition FieldEncounters[] = {
-    {"Forest approach",EncounterTemplate::Ambush,3910,-158,7500,9728,803,596,700,650,51,49,46},
-    {"Castle road",EncounterTemplate::Bridge,-250,0,1850,32767,0,-1000,650,650,51,9,16},
-    {"Ranch perimeter",EncounterTemplate::Camp,260,225,6060,4096,383,924,700,650,51,56,48},
-    {"Valley approach",EncounterTemplate::Patrol,-4640,-147,8460,-13056,-950,313,650,800,22,49,25},
-    {"Lake road",EncounterTemplate::Road,-2440,-368,10460,0,0,1000,650,800,37,14,42},
-    {"Kakariko approach",EncounterTemplate::Gate,2250,58,2560,8960,757,653,650,650,49,9,16},
-};
-constexpr FieldSite FormationSite(int region,int slot,int members=16) {
-    const auto& e=FieldEncounters[region];
-    // Complete paired ranks before adding support. The central approach remains open.
-    const int side=slot%2==0 ? -1 : 1;
-    const int rank=slot/2;
-    int lateral=side*(180+(rank%2)*230);
-    int longitudinal=(rank/2)*300-450;
-    if(e.layout==EncounterTemplate::Patrol || e.layout==EncounterTemplate::Road) {
-        lateral=side*(180+(rank%2)*100);longitudinal=rank*175-600;
-    } else if(e.layout==EncounterTemplate::Ambush) {
-        lateral=side*(330+(rank%2)*180);longitudinal=(rank/2)*300-450;
-    } else if(e.layout==EncounterTemplate::Camp) {
-        lateral=side*(220+(rank%2)*260);longitudinal=(rank/2)*300-450;
-    }
-    if(members%2==1 && slot==members-1) {lateral=0;longitudinal=-e.halfDepth;}
-    const int variant=slot<8 ? (slot==6 || slot==7 ? e.elite : e.core) :
-                      (slot<12 ? 16 : e.support);
-    return {e.name,e.x+(e.forwardZ*lateral+e.forwardX*longitudinal)/1000,e.y,
-            e.z+(-e.forwardX*lateral+e.forwardZ*longitudinal)/1000,e.yaw,variant,region,slot};
-}
-constexpr std::array<FieldSite,MaxFieldResidents> MakeResidents() {
-    std::array<FieldSite,MaxFieldResidents> sites{};
-    for(int i=0;i<MaxFieldResidents;++i) sites[i]=FormationSite(i%6,i/6);
-    return sites;
-}
-constexpr auto Residents=MakeResidents();
 
-// Authored routes around each point: a perimeter with approach spokes. Edges are
-// ground/body checked at query time; jump/drop edges require the actor capability.
-struct RouteNode { int x,y,z; };
-constexpr int RouteNodesPerEncounter=12;
-constexpr RouteNode RoutePoint(int region,int node) {
-    const auto& e=FieldEncounters[region];
-    constexpr int offsets[12][2]={{-650,-800},{0,-800},{650,-800},{650,0},
-        {650,800},{0,800},{-650,800},{-650,0},{-1000,-1100},{1000,-1100},
-        {1000,1100},{-1000,1100}};
-    return {e.x+offsets[node][0],e.y,e.z+offsets[node][1]};
-}
-constexpr bool RouteEdge(int a,int b) {
-    if(a<8 && b<8) return (a+1)%8==b || (b+1)%8==a;
-    constexpr int links[8][2]={{0,8},{2,9},{4,10},{6,11},{8,9},{9,10},{10,11},{11,8}};
-    for(const auto& link:links) if((link[0]==a && link[1]==b)||(link[0]==b && link[1]==a)) return true;
-    return false;
-}
-enum class Traversal { Walk, Jump, Drop };
-struct TraversalLink { int region; int x,z,toX,toZ; Traversal kind; };
-// Candidate short links at the Ranch/Forest approaches. Runtime clearance and landing
-// validation is mandatory; a rejected link remains unavailable to the route follower.
-constexpr TraversalLink TraversalLinks[] = {
-    {2,120,5950,120,6180,Traversal::Jump},
-    {2,490,6060,720,6060,Traversal::Jump},
-    {0,3820,7500,4050,7500,Traversal::Jump},
-    {0,3910,7700,3910,7470,Traversal::Drop},
+constexpr FieldSite Residents[] = {
+    {"Forest approach", 4180, -158, 7640, 9728, 51},
+    {"Forest approach", 3820, -154, 7500, 9728, 38},
+    {"Forest approach", 3520, -178, 7650, 9728, 51},
+    {"Forest approach", 3910, -160, 7700, 9728, 16},
+    {"Forest approach", 3720, -151, 7320, 9728, 49},
+    {"Forest approach", 4480, -153, 7510, 9728, 39},
+    {"Forest approach", 4290, -104, 7130, 9728, 51},
+    {"Forest approach", 3530, -198, 7890, 9728, 25},
+    {"Forest approach", 3530, -148, 7130, 9728, 49},
+    {"Forest approach", 4100, -86, 6940, 9728, 51},
+    {"Castle road", -250, 0, 1700, 32767, 51},
+    {"Castle road", 95, 1, 1780, 32767, 3},
+    {"Castle road", -525, 0, 1900, 32767, 51},
+    {"Castle road", -700, 0, 1600, 32767, 16},
+    {"Castle road", -70, 0, 2080, 32767, 49},
+    {"Castle road", 100, 1, 2050, 32767, 42},
+    {"Castle road", -260, 0, 2280, 32767, 9},
+    {"Castle road", 290, 0, 1860, 32767, 25},
+    {"Castle road", -280, 0, 2430, 32767, 51},
+    {"Castle road", -850, 0, 1860, 32767, 49},
+    {"Ranch perimeter", 120, 225, 5950, 4096, 51},
+    {"Ranch perimeter", 130, 181, 6300, 4096, 39},
+    {"Ranch perimeter", 470, 269, 5960, 4096, 49},
+    {"Ranch perimeter", 490, 228, 6300, 4096, 25},
+    {"Ranch perimeter", 260, 279, 5680, 4096, 51},
+    {"Ranch perimeter", -120, 187, 6060, 4096, 42},
+    {"Ranch perimeter", 830, 303, 6060, 4096, 56},
+    {"Ranch perimeter", 640, 328, 5680, 4096, 57},
+    {"Ranch perimeter", -120, 138, 6440, 4096, 49},
+    {"Ranch perimeter", -120, 236, 5680, 4096, 51},
+    {"Valley approach", -4570, -135, 8330, -13056, 22},
+    {"Valley approach", -4450, -115, 8700, -13056, 39},
+    {"Valley approach", -4810, -158, 8640, -13056, 22},
+    {"Valley approach", -4830, -165, 8270, -13056, 25},
+    {"Valley approach", -4640, -134, 8840, -13056, 49},
+    {"Valley approach", -4260, -101, 8270, -13056, 42},
+    {"Valley approach", -4640, -147, 8080, -13056, 12},
+    {"Valley approach", -5020, -187, 8460, -13056, 16},
+    {"Valley approach", -5020, -184, 8840, -13056, 22},
+    {"Valley approach", -4450, -109, 9030, -13056, 49},
+    {"Lake road", -2300, -356, 10300, 0, 37},
+    {"Lake road", -2650, -344, 10400, 0, 42},
+    {"Lake road", -2070, -406, 10600, 0, 14},
+    {"Lake road", -2440, -365, 10460, 0, 16},
+    {"Lake road", -2630, -374, 10650, 0, 37},
+    {"Lake road", -2440, -410, 10840, 0, 15},
+    {"Lake road", -2060, -368, 10270, 0, 14},
+    {"Lake road", -2440, -320, 10080, 0, 25},
+    {"Lake road", -2820, -317, 10270, 0, 37},
+    {"Lake road", -2060, -435, 10840, 0, 14},
+    {"Kakariko approach", 2250, 72, 2770, 8960, 49},
+    {"Kakariko approach", 1980, 22, 2530, 8960, 38},
+    {"Kakariko approach", 2460, 33, 2460, 8960, 51},
+    {"Kakariko approach", 2210, 37, 2560, 8960, 25},
+    {"Kakariko approach", 2020, 58, 2750, 8960, 49},
+    {"Kakariko approach", 2590, 84, 2750, 8960, 16},
+    {"Kakariko approach", 2400, 105, 2940, 8960, 9},
+    {"Kakariko approach", 2210, -22, 2180, 8960, 42},
+    {"Kakariko approach", 1830, -11, 2370, 8960, 51},
+    {"Kakariko approach", 2780, 64, 2560, 8960, 49},
 };
-constexpr bool CanTraverse(int variant,Traversal kind) {
-    return kind==Traversal::Walk || ((variant==51 || variant==33 || variant==37 || variant==14 ||
-        variant==22 || variant==39 || variant==57) && (kind==Traversal::Jump || kind==Traversal::Drop));
-}
-// Bounded A*: callers supply collision/capability-filtered edge costs and an admissible heuristic.
-template<int N,typename EdgeCost,typename Heuristic>
-int RouteNext(int start,int goal,EdgeCost cost,Heuristic heuristic) {
-    float distance[N]; int parent[N]; bool closed[N]{};
-    for(int i=0;i<N;++i) {distance[i]=std::numeric_limits<float>::max();parent[i]=-1;}
-    distance[start]=0;
-    for(int step=0;step<N;++step) {
-        int best=-1; float score=std::numeric_limits<float>::max();
-        for(int i=0;i<N;++i) if(!closed[i] && distance[i]<std::numeric_limits<float>::max() &&
-            distance[i]+heuristic(i,goal)<score) {best=i;score=distance[i]+heuristic(i,goal);}
-        if(best<0) return -1;
-        if(best==goal) {
-            if(best==start) return goal;
-            while(parent[best]!=start) {best=parent[best];if(best<0)return -1;}
-            return best;
-        }
-        closed[best]=true;
-        for(int j=0;j<N;++j) if(!closed[j]) {
-            const float edge=cost(best,j);
-            if(edge>=0 && distance[best]+edge<distance[j]) {
-                distance[j]=distance[best]+edge;parent[j]=best;
-            }
-        }
-    }
-    return -1;
-}
 
 constexpr FieldSite Commanders[] = {
     {"East of Lon Lon Ranch", -850, 180, 5700, 0, 9}, // Iron Knuckle (Black)
@@ -224,8 +180,9 @@ constexpr FieldSite Commanders[] = {
     {"Southern grasslands", -2100, -500, 11700, 0, 14}, // Dinolfos
 };
 
-static_assert(Residents.size() == MaxFieldResidents);
+static_assert(sizeof(Residents) / sizeof(FieldSite) == MaxFieldResidents);
 static_assert(sizeof(Commanders) / sizeof(FieldSite) == MaxFieldBosses);
+
 
 constexpr int ActorCost(int variant) {
     return variant == 53 ? 8 : (variant == 18 || variant == 28 ? 3 : (variant == 0 ? 2 : 1));

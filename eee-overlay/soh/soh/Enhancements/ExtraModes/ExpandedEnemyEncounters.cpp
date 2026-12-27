@@ -28,11 +28,6 @@ extern "C" s32 EEE_Navigate_Test(Actor*, s32);
 extern "C" s32 EEE_Navigate_Zf(Actor*, s32);
 extern "C" s32 EEE_Navigate_GeldB(Actor*, s32);
 extern "C" s32 EEE_Navigate_Wf(Actor*, s32);
-extern "C" s32 EEE_Navigate_Ik(Actor*, s32);
-extern "C" s32 EEE_Navigate_Mb(Actor*, s32);
-extern "C" s32 EEE_Navigate_Skb(Actor*, s32);
-extern "C" s32 EEE_Navigate_Tite(Actor*, s32);
-extern "C" s32 EEE_Navigate_Firefly(Actor*, s32);
 extern "C" int EEE_RandomizerVariantCount();
 extern "C" const char* EEE_GetRandomizerVariant(int index, s16* actorId, s16* params);
 extern "C" bool EEE_ResolveRandomizerVariant(s16 actorId, s16 params, s16 scene, s8 room, s16* height);
@@ -132,7 +127,6 @@ constexpr EnemyVariant Guay{"Guay", ACTOR_EN_CROW, 0, 0};
 constexpr EnemyVariant Keese{"Keese", ACTOR_EN_FIREFLY, 2, 2};
 constexpr EnemyVariant DekuBaba{"Deku Baba", ACTOR_EN_DEKUBABA, 0, 0};
 struct FieldMember {
-    EEE::FieldSite layout{};
     const EEE::FieldSite* site = nullptr;
     EnemyVariant variant{};
     s16 height = 0;
@@ -145,19 +139,14 @@ struct FieldMember {
     int savedHealth = -1;
     s16 savedYaw = 0;
     bool alerted = false;
-    bool patrolling = false;
+    bool returning = false;
     int variantIndex = -1;
-    int blockedReason = 0;
-    int routeCooldown = 0;
-    Vec3f waypoint{};
-    bool hasWaypoint = false;
-    int patrolNode = 0;
+    bool capacityDeferred = false;
     bool unloading = false;
     int navigationSide = 1;
     int navigationTime = 0;
     int vaultFrame = 0;
     int vaultCooldown = 0;
-    float vaultRise = 125.0f;
     Vec3f vaultStart{};
     Vec3f vaultEnd{};
     Vec3f initialHome{};
@@ -186,8 +175,6 @@ FieldMember* pendingResident = nullptr;
 std::map<Actor*, FieldMember*> childOwners;
 std::vector<FieldMember*> spawnOwners;
 FieldMember* updatingOwner = nullptr;
-Actor* routedActor=nullptr;
-s16 originalTargetYaw=0;
 
 FieldMember* FindResident(Actor* actor) {
     if (actor == nullptr || actor->id == ACTOR_PLAYER || actor->id == ACTOR_EN_HORSE) return nullptr;
@@ -292,12 +279,24 @@ void MigrateCustomRoster() {
 bool InCustomRoster(int index, const EnemyVariant&) {
     return CVarGetInteger(FieldRosterSetting(index).c_str(),0)!=0;
 }
+std::string BossSetting(int site) {
+    return CVAR_ENHANCEMENT("ExpandedEnemyEncounters.FieldBossSite") + std::to_string(site);
+}
+
+bool BossChoice(int variant) {
+    return variant >= 0 && variant < static_cast<int>(std::size(EEE::Catalog)) &&
+           (EEE::Catalog[variant].role == EEE::Role::Armed ||
+            EEE::Catalog[variant].role == EEE::Role::Elite ||
+            EEE::Catalog[variant].role == EEE::Role::Heavy);
+}
+
 unsigned long long Configuration() {
     unsigned long long hash=1469598103934665603ULL;
     const auto mix=[&](int value){hash^=static_cast<unsigned int>(value);hash*=1099511628211ULL;};
     mix(static_cast<int>(ConfiguredMode())); mix(CVarGetInteger(DensitySetting,5));
     mix(CVarGetInteger(FieldBossesSetting,CVarGetInteger(LegacyIronKnuckleSetting,0)));
     for(int i=0;i<EEE_RandomizerVariantCount();++i)mix(CVarGetInteger(FieldRosterSetting(i).c_str(),0));
+    for (int i = 0; i < EEE::MaxFieldBosses; ++i) mix(CVarGetInteger(BossSetting(i).c_str(), EEE::Commanders[i].variant));
     return hash;
 }
 
@@ -348,7 +347,7 @@ bool Mobile(const FieldMember& member) {
 
 void StoreLiveState() {
     for (auto& member : fieldVisit.members) {
-        if (member.actor == nullptr || !member.spawned || member.actor->init != nullptr) continue;
+        if (member.actor == nullptr || !member.spawned || member.unloading || member.actor->init != nullptr) continue;
         member.assigned = member.actor->world.pos;
         member.savedHealth = member.actor->colChkInfo.health;
         member.savedYaw = member.actor->world.rot.y;
@@ -359,9 +358,6 @@ void StoreLiveState() {
         }
     }
 }
-
-void EnterScene(int scene);
-void PursuitFrame(PlayState* play);
 
 void ResetVisit() {
     if (budget.Attempts() != 0) {
@@ -376,7 +372,6 @@ void ResetVisit() {
         extra = nullptr;
     }
     pendingResident = nullptr;
-    routedActor=nullptr;
     spawnOwners.clear();
     childOwners.clear();
     updatingOwner = nullptr;
@@ -602,9 +597,9 @@ void TrackExtra(PlayState* play, Actor* extra, const EnemyVariant& variant) {
 
 void PrepareFieldVisit(PlayState* play, int room, Mode mode) {
     fieldVisit.prepared = true;
+    fieldVisit.configuration = Configuration();
     visitScene = play->sceneNum;
     fieldVisit.difficulty = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5));
-    fieldVisit.configuration = Configuration();
     if (EEE_RandomizerVariantCount() != ARRAY_COUNT(EEE::Catalog)) {
         SPDLOG_ERROR("[EEE field] Unexpected catalog size");
         return;
@@ -643,40 +638,60 @@ void PrepareFieldVisit(PlayState* play, int room, Mode mode) {
             SPDLOG_WARN("[EEE field] Skipping incompatible {}", member.variant.name);
             return;
         }
-        member.layout = site;
-        member.site = &member.layout;
+        member.site = &site;
         member.commander = commander;
         member.assigned = {static_cast<float>(site.x), static_cast<float>(site.y), static_cast<float>(site.z)};
     };
     const bool custom = mode == Mode::CustomPresets;
-    const int poolSize = static_cast<int>(pool.size());
-    if (!custom || poolSize > 0) {
-        fieldVisit.count = EEE::MaxFieldResidents;
-        for (int i=0;i<fieldVisit.count;++i) {
-            const auto site=EEE::FormationSite(i%6,i/6,EEE::EncounterMembers(i%6,fieldVisit.difficulty));
-            if(site.slot>=EEE::EncounterMembers(site.encounter,fieldVisit.difficulty)) continue;
-            const int variant=custom ? pool[EEE::CustomIndex(0,i,poolSize)] : site.variant;
-            plan(i,site,variant,false);
+    for (int group = 0; group < EEE::EngagementCount; ++group) {
+        int distribution[std::size(EEE::Catalog)]{};
+        int fighters = 0;
+        int fighterAllowance = 0;
+        for (int index = 0; index < fieldVisit.difficulty; ++index) {
+            fighterAllowance += EEE::FighterSlot(index);
+            const int slot = group * EEE::MaxDifficulty + index;
+            const auto& site = EEE::Residents[slot];
+            int selected = custom ? -1 : site.variant;
+            for (size_t i = 0; custom && i < pool.size(); ++i) {
+                const int variant = pool[(group + i) % pool.size()];
+                if ((fighters >= fighterAllowance && EEE::IsFighter(variant)) ||
+                    (EEE::UniqueVariant(variant) && std::any_of(std::begin(fieldVisit.members),
+                        std::end(fieldVisit.members), [&](const FieldMember& member) {
+                            return member.site && member.variantIndex == variant;
+                        }))) continue;
+                if (selected < 0 || distribution[variant] < distribution[selected]) selected = variant;
+            }
+            if (selected < 0) continue;
+            plan(slot, site, selected, false);
+            if (!fieldVisit.members[slot].site) continue;
+            ++distribution[selected];
+            fighters += EEE::IsFighter(selected);
+            ++fieldVisit.count;
         }
     }
-    fieldVisit.bossCount = FieldBossesEnabled() ? EEE::FieldBossCount(fieldVisit.difficulty) : 0;
-    for (int i = 0; i < fieldVisit.bossCount; ++i) {
+    const int bosses = FieldBossesEnabled() ? EEE::FieldBossCount(fieldVisit.difficulty) : 0;
+    for (int i = 0; i < bosses; ++i) {
         const auto& site = EEE::Commanders[i];
-        if (!custom || poolSize > 0) {
-            const int variant = custom ? pool[EEE::CustomIndex(0, i, poolSize)] : site.variant;
-            plan(EEE::MaxFieldResidents + i, site, variant, true);
-        }
+        const int configured = CVarGetInteger(BossSetting(i).c_str(), site.variant);
+        const int slot = EEE::MaxFieldResidents + i;
+        plan(slot, site, BossChoice(configured) ? configured : site.variant, true);
+        fieldVisit.bossCount += fieldVisit.members[slot].site != nullptr;
     }
-    SPDLOG_INFO("[EEE field] Prototype 14 level {}: {} planned slots, {} commanders, custom={}",
-                fieldVisit.difficulty, EEE::FieldEnemyTarget(fieldVisit.difficulty), fieldVisit.bossCount, custom);
+    SPDLOG_INFO("[EEE field] Prototype 14.5 level {}: {} of {} residents planned, {} bosses, custom={}",
+                fieldVisit.difficulty, fieldVisit.count, EEE::FieldEnemyTarget(fieldVisit.difficulty),
+                fieldVisit.bossCount, custom);
 }
 
 // Account for distant residents separately from nearby fighters. Leave headroom for native
 // enemies, Link's effects, arrows and spawned children. Never evict a live actor to make room.
 bool FieldCapacity(PlayState* play, const FieldMember& member, const Vec3f& origin) {
+    int reserved = 0;
+    for (const auto& active : fieldVisit.members) {
+        if (active.actor != nullptr) reserved += EEE::ActorCost(active.variantIndex);
+    }
+    if (reserved + EEE::ActorCost(member.variantIndex) > EEE::ActiveLimit) return false;
     const auto sword = [](int id) {
-        return id == ACTOR_EN_TEST || id == ACTOR_EN_GELDB || id == ACTOR_EN_IK || id == ACTOR_EN_ZF ||
-               id == ACTOR_EN_TORCH2;
+        return id == ACTOR_EN_TEST || id == ACTOR_EN_GELDB || id == ACTOR_EN_IK || id == ACTOR_EN_ZF;
     };
     int total = 0;
     int swords = 0;
@@ -686,36 +701,19 @@ bool FieldCapacity(PlayState* play, const FieldMember& member, const Vec3f& orig
         total += list.length;
         for (Actor* a = list.head; a != nullptr; a = a->next) {
             swords += sword(a->id);
-            if ((i == ACTORCAT_ENEMY || a->id==ACTOR_EN_TORCH2) &&
-                DistanceXZSquared(a->world.pos, origin) < 1400.0f * 1400.0f) {
+            if (i == ACTORCAT_ENEMY && DistanceXZSquared(a->world.pos, origin) < 1400.0f * 1400.0f) {
                 ++nearby;
             }
         }
     }
-    const int reason=total+EEE::ActorCost(member.variantIndex)>=180 ? 1 :
-        (play->actorCtx.actorLists[ACTORCAT_ENEMY].length>=42 ? 2 :
-        (nearby>=28 ? 3 : (sword(member.variant.actor) && swords>=20 ? 4 :
-        (play->colChkCtx.colATCount>=45 || play->colChkCtx.colACCount>=55 ||
-         play->colChkCtx.colOCCount>=45 ? 5 : 0))));
-    auto& tracked=const_cast<FieldMember&>(member);
-    if(reason!=tracked.blockedReason) {
-        tracked.blockedReason=reason;
-        SPDLOG_INFO("[EEE capacity] {} slot={} reason={} total={} enemies={} nearby={} swords={}",
-            member.site->territory,member.site->slot,reason,total,
-            play->actorCtx.actorLists[ACTORCAT_ENEMY].length,nearby,swords);
-    }
-    return reason==0;
+    return total + EEE::ActorCost(member.variantIndex) < 180 &&
+           play->actorCtx.actorLists[ACTORCAT_ENEMY].length < 42 && nearby < 28 &&
+           (!sword(member.variant.actor) || swords < 20) &&
+           play->colChkCtx.colATCount < 45 && play->colChkCtx.colACCount < 55 &&
+           play->colChkCtx.colOCCount < 45;
 }
 
 bool ResidentSiteClear(PlayState* play, FieldMember& member, Vec3f& pos) {
-    CollisionPoly ground{}; s32 bgId=-1;
-    Vec3f ray{pos.x,pos.y+450.0f,pos.z};
-    const float floor=BgCheck_AnyRaycastFloor2(&play->colCtx,&ground,&bgId,&ray);
-    if(!std::isfinite(floor) || floor<=BGCHECK_Y_MIN || bgId!=BGCHECK_SCENE ||
-       std::fabs(floor-pos.y)>450.0f || ground.normal.y<22937) return false;
-    WaterBox* water=nullptr; float surface=0;
-    if(WaterBox_GetSurface1(play,&play->colCtx,pos.x,pos.z,&surface,&water) && surface>floor) return false;
-    pos.y=floor;
     if (!BossSiteClear(play, pos)) {
         return false;
     }
@@ -846,49 +844,38 @@ void UpdateField(PlayState* play, int room, Mode mode) {
             --member.cooldown;
             continue;
         }
-        const bool pack = member.variant.actor == ACTOR_EN_WF;
-        const float radius = pack ? 2600.0f : (mounted ? 5200.0f : 3800.0f);
+        const float radius = mounted ? 3600.0f : 3000.0f;
         const float dist = DistanceXZSquared(origin, member.assigned);
-        // Capacity delays retain pending slots. Never permanently miss an approach window.
-        if(dist>radius*radius || dist<350.0f*350.0f) continue;
-        if(fieldVisit.frames>8 && dist<1400.0f*1400.0f && member.savedHealth<0 &&
-           !ClearSegment(play,player->actor.focus.pos,member.assigned)) {
-            // Concealed, collision-checked placement may fill a delayed slot.
-        } else if(fieldVisit.frames>8 && dist<1400.0f*1400.0f && member.savedHealth<0) continue;
+        if (dist > radius * radius || dist < 320.0f * 320.0f) continue;
+        if (fieldVisit.frames > 8 && dist < 900.0f * 900.0f) {
+            Vec3f target = member.assigned;
+            target.y += 40.0f;
+            if (ClearSegment(play, player->actor.focus.pos, target)) continue;
+        }
         candidates[count++] = &member;
     }
     ++fieldVisit.frames;
-    std::stable_sort(candidates, candidates+count,[&](const FieldMember* a,const FieldMember* b){
-        const int ar=a->site->encounter,br=b->site->encounter;
-        if(ar==br) return a->site->slot<b->site->slot;
-        const auto anchor=[&](const FieldMember* m) {
-            if(m->site->encounter<0) return m->assigned;
-            const auto& e=EEE::FieldEncounters[m->site->encounter];
-            return Vec3f{static_cast<float>(e.x),static_cast<float>(e.y),static_cast<float>(e.z)};
-        };
-        return DistanceXZSquared(anchor(a),origin)<DistanceXZSquared(anchor(b),origin);
+    std::sort(candidates, candidates + count, [&](const FieldMember* a, const FieldMember* b) {
+        return DistanceXZSquared(a->assigned, origin) < DistanceXZSquared(b->assigned, origin);
     });
     int created = 0;
     for (int i = 0; i < count && created < 4; ++i) {
         auto& member = *candidates[i];
         if (!FieldCapacity(play, member, origin)) {
+            if (!member.capacityDeferred) {
+                SPDLOG_INFO("[EEE capacity] Deferred {} at {}", member.variant.name, member.site->territory);
+                member.capacityDeferred = true;
+            }
             continue;
         }
+        member.capacityDeferred = false;
         ++fieldVisit.attempts;
         ++member.attempts;
-        member.cooldown = member.attempts>8 ? 90 : 15;
+        member.cooldown = member.attempts > 8 ? 75 : 15;
         const auto& variant = member.variant;
         Vec3f pos = member.assigned;
-        if(member.attempts>1 && member.savedHealth<0) {
-            const int alternate=(member.attempts-1)%8;
-            const float angle=alternate*(M_PI/4.0f);
-            pos.x+=std::sin(angle)*90.0f; pos.z+=std::cos(angle)*90.0f;
-        }
-        // Only the two Wolfos variants may emerge around Link inside a hunting territory.
         if (!ResidentSiteClear(play, member, pos)) {
-            if (member.attempts % 32 == 0) {
-                SPDLOG_WARN("[EEE field] Unsafe site for {} at {}", variant.name, member.site->territory);
-            }
+            if (member.attempts == 8) SPDLOG_WARN("[EEE field] Unsafe site for {} at {}", variant.name, member.site->territory);
             continue;
         }
         member.assigned = pos;
@@ -897,7 +884,7 @@ void UpdateField(PlayState* play, int room, Mode mode) {
                                    static_cast<s16>(member.site->yaw), 0, variant.params);
         pendingResident = nullptr;
         if (extra == nullptr) {
-            member.assigned.y -= member.height;
+            member.assigned = {static_cast<float>(member.site->x), static_cast<float>(member.site->y), static_cast<float>(member.site->z)};
             SPDLOG_WARN("[EEE field] Allocation failed for {} at {}", variant.name, member.site->territory);
             continue;
         }
@@ -909,35 +896,47 @@ void UpdateField(PlayState* play, int room, Mode mode) {
 
 void EnterScene(int scene) {
     ResetVisit();
-    visitScene=scene;
+    visitScene = scene;
 }
 
 void PursuitFrame(PlayState* play) {
     Player* player = GET_PLAYER(play);
-    if (player == nullptr) return;
-    if (player->stateFlags1 & PLAYER_STATE1_DEAD) {
-            return;
-    }
+    if (player == nullptr || (player->stateFlags1 & PLAYER_STATE1_DEAD)) return;
     if (play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF) {
-        StoreLiveState();
         sceneLeaving = true;
         return;
     }
     StoreLiveState();
     for (auto& member : fieldVisit.members) {
         Actor* actor = member.actor;
-        if (actor == nullptr || !member.spawned || member.defeated || actor->init != nullptr) continue;
-        // Distant unengaged populations keep their health and position without consuming
-        // active collision/effect capacity. Multi-actor assemblies stay together.
-        if (!member.alerted && !member.commander && !actor->isDrawn && actor->xzDistToPlayer > 6000.0f &&
-            member.variant.actor != ACTOR_EN_TP && member.variant.actor != ACTOR_EN_FLOORMAS &&
-            member.variant.actor != ACTOR_EN_ANUBICE_TAG && member.variant.actor != ACTOR_EN_TORCH2 &&
-            member.variant.actor != ACTOR_EN_CLEAR_TAG && member.variant.actor != ACTOR_EN_PEEHAT) {
-            member.unloading = true;
-            member.attempts = 0;
-            member.assigned.y -= member.height;
-            Actor_Kill(actor);
+        if (!actor || !member.spawned || member.unloading || member.defeated || member.savedHealth <= 0 || !actor->update) continue;
+        const Vec3f post{static_cast<float>(member.site->x), static_cast<float>(member.site->y),
+                         static_cast<float>(member.site->z)};
+        const float leash = member.commander ? 3800.0f : 4600.0f;
+        const float playerFromPost = DistanceXZSquared(post, player->actor.world.pos);
+        if (member.alerted && (playerFromPost > leash * leash ||
+            DistanceXZSquared(post, actor->world.pos) > leash * leash)) {
+            member.returning = true;
+            member.alerted = false;
+            member.pursuitMemory = 0;
+            member.vaultFrame = 0;
+            actor->home.pos = member.initialHome;
         }
+        if (member.returning && playerFromPost < 1400.0f * 1400.0f) member.returning = false;
+        const bool away = playerFromPost > 4500.0f * 4500.0f && actor->xzDistToPlayer > 1600.0f;
+        if (member.alerted || actor->isDrawn || player->focusActor == actor || !away) continue;
+        // Release the whole assembly after it is out of view. The slot retains its variant and health.
+        for (const auto& child : childOwners) {
+            if (child.second == &member && child.first->update) Actor_Kill(child.first);
+        }
+        member.unloading = true;
+        member.returning = false;
+        member.attempts = 0;
+        member.assigned = post;
+        member.savedYaw = static_cast<s16>(member.site->yaw);
+        SPDLOG_INFO("[EEE home] {} released to post at {} with {} health", member.variant.name,
+                    member.site->territory, member.savedHealth);
+        Actor_Kill(actor);
     }
 }
 
@@ -960,102 +959,23 @@ bool ClearSegment(PlayState* play, Vec3f from, Vec3f to) {
     return !BgCheck_AnyLineTest2(&play->colCtx, &from, &to, &hit, &poly, true, true, true, true);
 }
 
-bool RouteGround(PlayState* play,Vec3f& p) {
-    CollisionPoly poly{};s32 bgId=-1;Vec3f ray{p.x,p.y+450.0f,p.z};
-    const float y=BgCheck_AnyRaycastFloor2(&play->colCtx,&poly,&bgId,&ray);
-    if(!std::isfinite(y)||y<=BGCHECK_Y_MIN||std::fabs(y-p.y)>450||poly.normal.y<22937) return false;
-    WaterBox* water=nullptr;float surface;
-    if(WaterBox_GetSurface1(play,&play->colCtx,p.x,p.z,&surface,&water)&&surface>y) return false;
-    p.y=y;return true;
-}
-bool WalkEdge(PlayState* play,const Vec3f& from,const Vec3f& to,float radius) {
-    const float distance=std::sqrt(DistanceXZSquared(from,to));
-    if(distance>2400) return false;
-    const int steps=std::max(1,static_cast<int>(distance/45.0f)+1);
-    Vec3f previous=from;
-    for(int i=1;i<=steps;++i) {
-        const float t=static_cast<float>(i)/steps;
-        Vec3f p{from.x+(to.x-from.x)*t,previous.y,from.z+(to.z-from.z)*t};
-        float y;
-        if(!TraversalFloor(play,p,previous.y,y,22)) return false;
-        p.y=y;
-        Vec3f a=previous,b=p;a.y+=radius;b.y+=radius;
-        if(!ClearSegment(play,a,b)||BgCheck_SphVsFirstPoly(&play->colCtx,&b,radius))return false;
-        a.y+=50;b.y+=50;
-        if(!ClearSegment(play,a,b)||BgCheck_SphVsFirstPoly(&play->colCtx,&b,radius))return false;
-        previous=p;
-    }
-    return std::fabs(previous.y-to.y)<45;
-}
-bool NavigationAnimation(Actor* actor,bool vault);
-void PlanRoute(Actor* actor,FieldMember& member,PlayState* play) {
-    if(member.routeCooldown>0) {--member.routeCooldown;return;}
-    member.routeCooldown=90+static_cast<int>(&member-fieldVisit.members)%31;
-    member.hasWaypoint=false;
-    if(member.site->encounter<0 || actor->colorFilterTimer!=0 || actor->colChkInfo.health==0 ||
-       play->transitionTrigger!=TRANS_TRIGGER_OFF || play->transitionMode!=TRANS_MODE_OFF ||
-       play->csCtx.state!=CS_STATE_IDLE || !NavigationAnimation(actor,false))return;
-    constexpr int count=EEE::RouteNodesPerEncounter+2;
-    Vec3f points[count]{};bool valid[count]{};
-    const int region=member.site->encounter;
-    for(int i=0;i<EEE::RouteNodesPerEncounter;++i) {
-        const auto p=EEE::RoutePoint(region,i);
-        points[i]={static_cast<float>(p.x),static_cast<float>(p.y),static_cast<float>(p.z)};
-        valid[i]=RouteGround(play,points[i]);
-    }
-    points[count-2]=actor->world.pos;points[count-1]=member.patrolling ? member.waypoint : GET_PLAYER(play)->actor.world.pos;
-    valid[count-2]=true;valid[count-1]=RouteGround(play,points[count-1]);
-    const float radius=actor->id==ACTOR_EN_IK || actor->id==ACTOR_EN_MB ? 45.0f : 28.0f;
-    const auto distance=[&](int a,int b){return std::sqrt(DistanceXZSquared(points[a],points[b]));};
-    float costs[count][count];
-    for(int a=0;a<count;++a)for(int b=0;b<count;++b) costs[a][b]=-2;
-    const auto cost=[&](int a,int b){
-        if(!valid[a]||!valid[b]||a==b)return -1.0f;
-        if(a<count-2 && b<count-2 && !EEE::RouteEdge(a,b))return -1.0f;
-        if(costs[a][b]==-2)costs[a][b]=costs[b][a]=WalkEdge(play,points[a],points[b],radius)?distance(a,b):-1.0f;
-        return costs[a][b];
-    };
-    const int next=EEE::RouteNext<count>(count-2,count-1,cost,distance);
-    if(next>=0) {member.waypoint=points[next];member.hasWaypoint=true;}
-    SPDLOG_DEBUG("[EEE route] {} next={} region={}",member.variant.name,next,region);
-}
-
 void PreparePursuer(Actor* actor, PlayState* play) {
     auto* member = FindResident(actor);
     if (member == nullptr || member->actor != actor || member->defeated || actor->init != nullptr ||
-        actor->colChkInfo.health == 0 || GET_PLAYER(play)==nullptr ||
-        play->transitionTrigger!=TRANS_TRIGGER_OFF || play->transitionMode!=TRANS_MODE_OFF ||
-        play->csCtx.state!=CS_STATE_IDLE) return;
+        actor->colChkInfo.health == 0) return;
+    if (member->returning) return;
     if (!member->alerted && Mobile(*member)) {
         Vec3f eye = actor->world.pos;
         Vec3f target = GET_PLAYER(play)->actor.world.pos;
         eye.y += 45; target.y += 45;
-        if (actor->xzDistToPlayer < (member->commander ? 550.0f : 850.0f) &&
+        if (actor->xzDistToPlayer < (member->commander ? 550.0f : (EEE::IsFighter(member->variantIndex) ? 850.0f : 1250.0f)) &&
             std::fabs(actor->yDistToPlayer) < 230.0f && ClearSegment(play, eye, target)) {
             member->alerted = true;
             SPDLOG_INFO("[EEE pursuit] {} alerted at {}", member->variant.name, member->site->territory);
         }
     }
     if (member->vaultCooldown > 0) --member->vaultCooldown;
-    member->patrolling=false;
-    if(!member->alerted && member->site->encounter>=0 &&
-       (EEE::FieldEncounters[member->site->encounter].layout==EEE::EncounterTemplate::Patrol ||
-        EEE::FieldEncounters[member->site->encounter].layout==EEE::EncounterTemplate::Road ||
-        EEE::FieldEncounters[member->site->encounter].layout==EEE::EncounterTemplate::Camp)) {
-        if(actor->colChkInfo.health>0 && actor->colorFilterTimer==0 && NavigationAnimation(actor,false)) {
-            member->patrolling=true;
-            member->hasWaypoint=false;
-            const auto node=EEE::RoutePoint(member->site->encounter,(member->patrolNode+member->site->slot)%8);
-            Vec3f destination{static_cast<float>(node.x),static_cast<float>(node.y),static_cast<float>(node.z)};
-            if(RouteGround(play,destination)) {
-                if(DistanceXZSquared(actor->world.pos,destination)<120.0f*120.0f) {
-                    member->patrolNode=(member->patrolNode+1)%8;member->routeCooldown=0;
-                }
-                member->waypoint=destination;member->hasWaypoint=true;
-            }
-        }
-    }
-    if (!member->alerted && !member->patrolling) return;
+    if (!member->alerted) return;
     const auto id = actor->id;
     if (Flying(id)) {
         // Moving hunting center. Keep ground-based Peahat's planted home intact.
@@ -1077,18 +997,13 @@ bool NavigationAnimation(Actor* actor, bool vault) {
         case ACTOR_EN_ZF: return EEE_Navigate_Zf(actor, vault);
         case ACTOR_EN_GELDB: return EEE_Navigate_GeldB(actor, vault);
         case ACTOR_EN_WF: return EEE_Navigate_Wf(actor, vault);
-        case ACTOR_EN_IK: return EEE_Navigate_Ik(actor,vault);
-        case ACTOR_EN_MB: return EEE_Navigate_Mb(actor,vault);
-        case ACTOR_EN_SKB: return EEE_Navigate_Skb(actor,vault);
-        case ACTOR_EN_TITE: return EEE_Navigate_Tite(actor,vault);
-        case ACTOR_EN_FIREFLY: return EEE_Navigate_Firefly(actor,vault);
         default: return false;
     }
 }
 s32 MovePursuer(Actor* actor) {
     PlayState* play = gPlayState;
     auto* member = FindResident(actor);
-    if (play == nullptr || member == nullptr || member->actor != actor || (!member->alerted && !member->patrolling) ||
+    if (play == nullptr || member == nullptr || member->actor != actor || (!member->alerted && !member->returning) ||
         member->defeated || actor->colChkInfo.health == 0 || actor->colorFilterTimer != 0 ||
         actor->init != nullptr || play->transitionTrigger != TRANS_TRIGGER_OFF ||
         play->transitionMode != TRANS_MODE_OFF || play->csCtx.state != CS_STATE_IDLE ||
@@ -1098,7 +1013,7 @@ s32 MovePursuer(Actor* actor) {
         const float t = member->vaultFrame / 18.0f;
         Vec3f next{
             member->vaultStart.x + (member->vaultEnd.x - member->vaultStart.x) * t,
-            member->vaultStart.y + (member->vaultEnd.y - member->vaultStart.y) * t + std::sin(t * M_PI) * member->vaultRise,
+            member->vaultStart.y + (member->vaultEnd.y - member->vaultStart.y) * t + std::sin(t * M_PI) * 125.0f,
             member->vaultStart.z + (member->vaultEnd.z - member->vaultStart.z) * t};
         Vec3f a = actor->world.pos, b = next;
         a.y += 45; b.y += 45;
@@ -1123,12 +1038,8 @@ s32 MovePursuer(Actor* actor) {
         actor->speedXZ > 12.0f) return false;
     if (member->navigationTime > 0) --member->navigationTime;
     const float speed = actor->speedXZ;
-    if(speed<=0.05f) return false;
-    if(!member->patrolling) PlanRoute(actor,*member,play);
-    if(member->hasWaypoint && DistanceXZSquared(actor->world.pos,member->waypoint)<120.0f*120.0f) {
-        member->hasWaypoint=false;member->routeCooldown=0;
-    }
-    const s16 yaw=member->hasWaypoint ? Math_Vec3f_Yaw(&actor->world.pos,&member->waypoint) : actor->yawTowardsPlayer;
+    if (speed <= 0.05f) return false;
+    const s16 yaw = member->returning ? Math_Vec3f_Yaw(&actor->world.pos, &actor->home.pos) : actor->yawTowardsPlayer;
     const int offsets[] = {0, 0x1800, -0x1800, 0x3000, -0x3000, 0x4800, -0x4800};
     for (const int offset : offsets) {
         const s16 direction = yaw + offset * member->navigationSide;
@@ -1146,35 +1057,21 @@ s32 MovePursuer(Actor* actor) {
         } else {
             actor->world.rot.y = direction;
         }
-        Vec3f movementFrom=actor->world.pos;
-        Vec3f movementTo=next;movementTo.y=floor;
-        const float body=actor->id==ACTOR_EN_IK || actor->id==ACTOR_EN_MB ? 45.0f : 28.0f;
-        if(!WalkEdge(play,movementFrom,movementTo,body))continue;
-        Actor_UpdateVelocityXZGravity(actor);
-        Actor_UpdatePos(actor);
+        actor->world.pos.x += Math_SinS(direction) * speed;
+        actor->world.pos.z += Math_CosS(direction) * speed;
+        actor->velocity.y += actor->gravity;
+        if (actor->velocity.y < actor->minVelocityY) actor->velocity.y = actor->minVelocityY;
+        actor->world.pos.y += actor->velocity.y;
         if (offset != 0) member->navigationTime = 24;
         return true;
     }
     // A short fence or platform vault needs a walkable landing and a clear high arc.
-    const bool canVault = actor->id == ACTOR_EN_TEST || actor->id == ACTOR_EN_ZF ||
-                          actor->id == ACTOR_EN_GELDB || actor->id == ACTOR_EN_WF;
+    const bool canVault = !member->returning && (actor->id == ACTOR_EN_TEST || actor->id == ACTOR_EN_ZF ||
+                          actor->id == ACTOR_EN_GELDB || actor->id == ACTOR_EN_WF);
     if (canVault && member->vaultCooldown == 0) {
         Vec3f landing = actor->world.pos;
         landing.x += Math_SinS(yaw) * 230.0f;
         landing.z += Math_CosS(yaw) * 230.0f;
-        member->vaultRise=125.0f;
-        for(const auto& link:EEE::TraversalLinks) {
-            if(link.region!=member->site->encounter || !EEE::CanTraverse(member->variantIndex,link.kind))continue;
-            const Vec3f start{static_cast<float>(link.x),actor->world.pos.y,static_cast<float>(link.z)};
-            const Vec3f end{static_cast<float>(link.toX),actor->world.pos.y,static_cast<float>(link.toZ)};
-            if(DistanceXZSquared(actor->world.pos,start)<100.0f*100.0f &&
-                DistanceXZSquared(end,GET_PLAYER(play)->actor.world.pos)<
-                DistanceXZSquared(start,GET_PLAYER(play)->actor.world.pos)) {
-                landing=end;
-                member->vaultRise=link.kind==EEE::Traversal::Drop ? 35.0f : 125.0f;
-                break;
-            }
-        }
         float floor;
         if (TraversalFloor(play, landing, actor->world.pos.y, floor, 90.0f)) {
             landing.y = floor;
@@ -1184,7 +1081,7 @@ s32 MovePursuer(Actor* actor) {
                 float t = i / 12.0f;
                 Vec3f p{
                     actor->world.pos.x + (landing.x - actor->world.pos.x) * t,
-                    actor->world.pos.y + (landing.y - actor->world.pos.y) * t + std::sin(t*M_PI)*member->vaultRise + 45.0f,
+                    actor->world.pos.y + (landing.y - actor->world.pos.y) * t + std::sin(t*M_PI)*125.0f + 45.0f,
                     actor->world.pos.z + (landing.z - actor->world.pos.z) * t};
                 if (!ClearSegment(play, prev, p) || BgCheck_SphVsFirstPoly(&play->colCtx, &p, 30.0f)) {
                     clear = false; break;
@@ -1204,12 +1101,7 @@ s32 MovePursuer(Actor* actor) {
     }
     member->navigationSide *= -1;
     member->navigationTime = 30;
-    member->routeCooldown=0;
-    const float nativeSpeed=actor->speedXZ;
-    actor->speedXZ=0;
-    Actor_UpdateVelocityXZGravity(actor);Actor_UpdatePos(actor);
-    actor->speedXZ=nativeSpeed;
-    return true;
+    return false;
 }
 
 DoorShutter* FindClearShutter(PlayState* play, int shutterIndex) {
@@ -1397,6 +1289,7 @@ void Update() {
         return;
     }
 
+    if (fieldVisit.prepared) PursuitFrame(play);
     if(fieldVisit.prepared && fieldVisit.configuration!=Configuration()) {
         fieldVisit.configurationPending=true;
         bool fighting=false;
@@ -1421,10 +1314,17 @@ void Update() {
                 fieldVisit.members[i].defeated=defeated[i];
                 if(variants[i]==fieldVisit.members[i].variantIndex) fieldVisit.members[i].savedHealth=health[i];
             }
+        } else {
+            fieldVisit.prepared = true;
+            fieldVisit.configuration = Configuration();
+            for (int i = 0; i < EEE::MaxFieldResidents + EEE::MaxFieldBosses; ++i) {
+                fieldVisit.members[i].defeated = defeated[i];
+                fieldVisit.members[i].variantIndex = variants[i];
+                fieldVisit.members[i].savedHealth = health[i];
+            }
         }
         SPDLOG_INFO("[EEE config] Applied configuration revision {}",Configuration());
     }
-    if (fieldVisit.prepared) PursuitFrame(play);
     const int room = play->roomCtx.curRoom.num;
     const Mode mode = ConfiguredMode();
     if (play->sceneNum == SCENE_HYRULE_FIELD) {
@@ -1670,18 +1570,17 @@ void UpdateLocalSmoke() {
 }
 
 void RegisterHooks() {
-    MigrateCustomRoster();
 
     COND_VB_SHOULD(VB_TRIGGER_VOIDOUT, true, {
         Actor* actor = va_arg(args, Actor*);
-        if (FindResident(actor) != nullptr && actor->id == ACTOR_EN_TORCH2) {
+        if (actor != nullptr && actor->id == ACTOR_EN_TORCH2 && FindResident(actor) != nullptr) {
             *should = false;
             Actor_Kill(actor);
         }
     });
     COND_VB_SHOULD(VB_RECIEVE_FALL_DAMAGE, true, {
         Actor* actor = va_arg(args, Actor*);
-        if (FindResident(actor) != nullptr && actor->id == ACTOR_EN_TORCH2) *should = false;
+        if (actor != nullptr && actor->id == ACTOR_EN_TORCH2 && FindResident(actor) != nullptr) *should = false;
     });
     COND_VB_SHOULD(VB_SET_STATIC_PREV_FLOOR_TYPE, true, {
         Player* p = va_arg(args, Player*);
@@ -1734,9 +1633,6 @@ void RegisterHooks() {
             if (member.actor != nullptr && member.actor == destroyed) {
                 SPDLOG_INFO("[EEE field] {} removed at {} initialized={} drew={} defeated={}",
                             member.variant.name, member.site->territory, member.spawned, member.drawn, member.defeated);
-                for(auto it=childOwners.begin();it!=childOwners.end();) {
-                    if(it->second==&member) it=childOwners.erase(it);else ++it;
-                }
                 member.actor = nullptr;
                 member.retired = member.defeated || (!sceneLeaving && !member.unloading);
                 if (member.unloading) {
@@ -1746,10 +1642,7 @@ void RegisterHooks() {
                 }
             }
         }
-        for(auto it=childOwners.begin();it!=childOwners.end();) {
-            if(it->first==destroyed || (it->second && it->second->actor==destroyed)) it=childOwners.erase(it);
-            else ++it;
-        }
+        childOwners.erase(static_cast<Actor*>(destroyed));
         if (chestTrial.extra == destroyed) {
             chestTrial.extra = nullptr;
         }
@@ -1795,9 +1688,34 @@ void DrawFieldRoster(WidgetInfo&) {
     const int level = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5));
     ImGui::TextDisabled("%s | up to %d residents + %d bosses", custom ? "Custom" : "Regional formations",
                         EEE::FieldEnemyTarget(level), FieldBossesEnabled() ? EEE::FieldBossCount(level) : 0);
-    if(fieldVisit.configurationPending) ImGui::TextDisabled("Changes pending: finish nearby combat");
-    ImGui::TextDisabled("Dark Link multiples enabled; Arwing remains limited to one.");
+    if (fieldVisit.configurationPending) ImGui::TextDisabled("Changes pending until nearby combat ends");
     ImGui::PopID();
+}
+
+void DrawBossPicker(WidgetInfo&) {
+    if (!FieldBossesEnabled()) return;
+    for (int site = 0; site < EEE::MaxFieldBosses; ++site) {
+        const auto& definition = EEE::Commanders[site];
+        const auto key = BossSetting(site);
+        int selected = CVarGetInteger(key.c_str(), definition.variant);
+        if (!BossChoice(selected)) selected = definition.variant;
+        ImGui::PushID(site);
+        if (ImGui::BeginCombo(definition.territory, EEE::Catalog[selected].name)) {
+            for (int variant = 0; variant < EEE_RandomizerVariantCount(); ++variant) {
+                s16 height;
+                if (!BossChoice(variant)) continue;
+                const auto candidate = CatalogVariant(variant);
+                if (!EEE_ResolveRandomizerVariant(candidate.actor, candidate.catalogParams,
+                                                  SCENE_HYRULE_FIELD, 0, &height)) continue;
+                if (ImGui::Selectable(candidate.name, selected == variant)) {
+                    CVarSetInteger(key.c_str(), variant);
+                    CVarSave();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::PopID();
+    }
 }
 
 void RegisterWidgets() {
@@ -1812,20 +1730,22 @@ void RegisterWidgets() {
         .CVar(ModeSetting)
         .Options(UIWidgets::ComboboxOptions().DefaultIndex(static_cast<int>(ConfiguredMode())).ComboMap(modes)
                      .Tooltip("Adds enemies alongside the area's original encounters. "
-                              "Changes apply safely once nearby combat has ended."));
+                              "Changes apply after nearby combat."));
     SohGui::mSohMenu->AddWidget(path, "EEE Difficulty", WIDGET_CVAR_SLIDER_INT)
         .CVar(DensitySetting)
         .PreFunc(hideWhenDisabled)
         .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxDifficulty).DefaultValue(5)
                      .Format("%d / 10")
-                     .Tooltip("Levels 1–10 scale each major encounter from 2 to 16 members "
+                     .Tooltip("Each notch adds a slot per Field engagement. "
                               "in fixed territories. Custom uses the same positions with your selected roster."));
     SohGui::mSohMenu->AddWidget(path, "EEE Field Bosses", WIDGET_CVAR_CHECKBOX)
         .CVar(FieldBossesSetting)
         .PreFunc(hideWhenDisabled)
         .Options(UIWidgets::CheckboxOptions().DefaultValue(FieldBossesEnabled())
                      .Tooltip("Unlocks one site at levels 1–3, three at 4–5, and five at 6–10. "
-                              "Custom commanders obey the checked roster."));
+                              "Pick the boss for each site below."));
+    SohGui::mSohMenu->AddWidget(path, "EEE Field Boss Picker", WIDGET_CUSTOM)
+        .PreFunc(hideWhenDisabled).Options(UIWidgets::WidgetOptions()).CustomFunction(DrawBossPicker);
     SohGui::mSohMenu->AddWidget(path, "Hyrule Field Enemies", WIDGET_CUSTOM)
         .Options(UIWidgets::WidgetOptions())
         .PreFunc(hideWhenDisabled)
@@ -1837,24 +1757,9 @@ static RegisterMenuInitFunc menu(RegisterWidgets);
 
 extern "C" void EEE_FieldBeforeUpdate(Actor* actor, PlayState* play) {
     updatingOwner = FindResident(actor);
-    if(updatingOwner!=nullptr) {
-        PreparePursuer(actor,play);
-        if((updatingOwner->alerted || updatingOwner->patrolling) && actor->xzDistToPlayer>280 &&
-           actor->colorFilterTimer==0 && play->transitionTrigger==TRANS_TRIGGER_OFF &&
-           play->transitionMode==TRANS_MODE_OFF && play->csCtx.state==CS_STATE_IDLE &&
-           NavigationAnimation(actor,false)) {
-            if(!updatingOwner->patrolling) PlanRoute(actor,*updatingOwner,play);
-            if(updatingOwner->hasWaypoint) {
-                routedActor=actor;originalTargetYaw=actor->yawTowardsPlayer;
-                actor->yawTowardsPlayer=Math_Vec3f_Yaw(&actor->world.pos,&updatingOwner->waypoint);
-            }
-        }
-    }
+    if (updatingOwner != nullptr) PreparePursuer(actor, play);
 }
-extern "C" void EEE_FieldAfterUpdate() {
-    if(routedActor) routedActor->yawTowardsPlayer=originalTargetYaw;
-    routedActor=nullptr;updatingOwner=nullptr;
-}
+extern "C" void EEE_FieldAfterUpdate() { updatingOwner = nullptr; }
 extern "C" s32 EEE_FieldMove(Actor* actor) { return MovePursuer(actor); }
 
 // Actor_Spawn calls this once immediately before Actor_Init. Consume the request before
@@ -1894,7 +1799,8 @@ extern "C" s32 EEE_FieldWaiting(Actor* actor, PlayState* play) {
     if (member == nullptr) {
         return false;
     }
-    if ((member->alerted || member->patrolling) && Mobile(*member)) return false;
+    if (member->returning) return true;
+    if (member->alerted && Mobile(*member)) return false;
     if (member->pursuitMemory > 0) {
         --member->pursuitMemory;
         if (actor->xzDistToPlayer < 1500.0f) {

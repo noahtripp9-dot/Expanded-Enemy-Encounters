@@ -276,6 +276,12 @@ jobs:
       run: |
         cmake -S . -B build-windows -G Ninja -DCMAKE_MAKE_PROGRAM=ninja -DCMAKE_BUILD_TYPE:STRING=Release -DBUILD_REMOTE_CONTROL=1 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
         if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
+        $controllerDatabase = 'build-windows/gamecontrollerdb.txt'
+        if (-not (Test-Path -LiteralPath $controllerDatabase -PathType Leaf)) {
+          curl.exe --fail --silent --show-error --location --retry 4 --retry-max-time 90 --max-time 25 https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/master/gamecontrollerdb.txt --output $controllerDatabase
+          if ($LASTEXITCODE -ne 0) { throw 'Controller database download failed before compilation.' }
+        }
+        if ((Get-Item -LiteralPath $controllerDatabase).Length -eq 0) { throw 'Controller database is empty.' }
         python ci-tools/ci/compile_changed.py --build build-windows
         if ($LASTEXITCODE -ne 0) { throw 'Changed translation units failed compilation.' }
         cmake --build build-windows --config Release --parallel ([Environment]::ProcessorCount)
