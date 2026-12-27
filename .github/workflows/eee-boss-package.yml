@@ -1,0 +1,26 @@
+name: EEE boss manual package
+run-name: EEE boss ${{ inputs.prototype }} at ${{ inputs.source_sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full reviewed source SHA from eee/prototype-x
+        required: true
+        type: string
+      prototype:
+        description: Prototype label for the immutable artifact
+        default: 'X2'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: eee-package-boss
+  cancel-in-progress: false
+jobs:
+  package:
+    uses: ./.github/workflows/eee-package.yml
+    with:
+      track: boss
+      source_sha: ${{ inputs.source_sha }}
+      prototype: ${{ inputs.prototype }}

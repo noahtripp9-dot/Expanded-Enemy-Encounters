@@ -1,0 +1,11 @@
+name: EEE legacy prototype packaging retired
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  retired:
+    if: ${{ false }}
+    runs-on: ubuntu-22.04
+    steps:
+    - run: echo "Use eee-field-package.yml or eee-boss-package.yml with an exact source SHA."

@@ -1,0 +1,26 @@
+name: EEE field manual package
+run-name: EEE field ${{ inputs.prototype }} at ${{ inputs.source_sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full reviewed source SHA from eee/prototype-0.3
+        required: true
+        type: string
+      prototype:
+        description: Prototype label for the immutable artifact
+        default: '13'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: eee-package-field
+  cancel-in-progress: false
+jobs:
+  package:
+    uses: ./.github/workflows/eee-package.yml
+    with:
+      track: field
+      source_sha: ${{ inputs.source_sha }}
+      prototype: ${{ inputs.prototype }}
