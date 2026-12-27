@@ -48,6 +48,25 @@ class PipelineTests(unittest.TestCase):
         self.assertNotEqual(overlay.delimiters("void f() { if (x) { } }"),overlay.delimiters("void f() { if (x) { { } }"))
     def test_delimiters_ignore_literals_comments(self):
         self.assertEqual(overlay.delimiters('void f() { puts("}"); /* ( */ }'),(0,0,0))
+    def test_overlay_source_is_utf8_on_legacy_windows_locale(self):
+        engine=self.root/"engine"
+        target=engine/"soh/soh/Enhancements/ExtraModes"
+        target.mkdir(parents=True)
+        source=self.root/"eee-overlay/soh/soh/Enhancements/ExtraModes"
+        source.mkdir(parents=True)
+        native=engine/"soh/native.c"
+        native.write_text('// 日本語\nvoid f() {}\n',encoding="utf-8")
+        (target/"EnemyRandomizer.cpp").write_text('{ CVAR_ENHANCEMENT("RandomizedEnemyList.Stalfos"), "Stalfos"',encoding="utf-8")
+        (source/"ExpandedEnemyEncounters.cpp").write_text('// 日本語\n',encoding="utf-8")
+        (source/"ExpandedEnemyEncountersPolicy.h").write_text('{"Stalfos", Role::Armed}',encoding="utf-8")
+        original=Path.read_text
+        def legacy_read(path,*args,**kwargs):
+            kwargs.setdefault("encoding","cp1252")
+            return original(path,*args,**kwargs)
+        with patch.object(Path,"read_text",legacy_read), patch.object(subprocess,"run"), \
+             patch.object(subprocess,"check_output",side_effect=[overlay.ENGINE,"soh/native.c\n",'// 日本語\nvoid f() {}\n']) as output:
+            self.assertEqual(overlay.apply_overlay(self.root,engine),["soh/native.c"])
+            self.assertTrue(all(call.kwargs.get("encoding")=="utf-8" for call in output.call_args_list))
     def test_changed_targets_come_from_graph(self):
         outputs=["soh/src/code/z_actor.c\n",
                  "soh/CMakeFiles/soh.dir/src/code/z_actor.c.obj: C_COMPILER\nsoh/CMakeFiles/soh.dir/soh/Enhancements/ExtraModes/ExpandedEnemyEncounters.cpp.obj: CXX_COMPILER\n"]
