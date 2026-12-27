@@ -47,7 +47,7 @@ jobs:
         fetch-depth: 0
         persist-credentials: false
         sparse-checkout: |
-          ci/track.json
+          ci
           eee-overlay
           tests
     - name: Verify track ancestry and write manifest
@@ -101,7 +101,7 @@ jobs:
         sparse-checkout: |
           eee-overlay
           tests
-          ci/track.json
+          ci
     - name: Test EEE visit policy
       shell: bash
       run: |
@@ -113,7 +113,10 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: ${{ needs.guard.outputs.identity }}-source
-        path: eee-source/
+        path: |
+          eee-source/eee-overlay/
+          eee-source/tests/
+          eee-source/ci/track.json
         if-no-files-found: error
         retention-days: 7
         overwrite: true
