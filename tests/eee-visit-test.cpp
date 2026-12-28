@@ -9,9 +9,9 @@ static_assert(EEE::CountAtDensity(true, 3, 4) == 3);
 static_assert(EEE::CountAtDensity(true, 9, 4) == 4);
 static_assert(EEE::CountAtDensity(true, 4, 2) == 2);
 static_assert(EEE::CountAtDensity(true, 4, 1) == 1);
-static_assert(EEE::FieldEnemyTarget(1) == 6);
-static_assert(EEE::FieldEnemyTarget(6) == 36);
-static_assert(EEE::FieldEnemyTarget(10) == 60);
+static_assert(EEE::FieldEnemyTarget(1) == 12);
+static_assert(EEE::FieldEnemyTarget(6) == 60);
+static_assert(EEE::FieldEnemyTarget(10) == 96);
 static_assert(EEE::DefaultActiveLimit == 25);
 static_assert(EEE::ActiveLimit(0) == 1);
 static_assert(EEE::ActiveLimit(61) == 60);
@@ -23,22 +23,35 @@ static_assert(!EEE::CanAdmit(59, 2, 60));
 static_assert(!EEE::UniqueVariant(13) && EEE::UniqueVariant(2));
 static_assert(EEE::FieldBossCount(1) == 1 && EEE::FieldBossCount(4) == 3 && EEE::FieldBossCount(10) == 5);
 
-void TestField() {
+template <size_t N>
+void TestResidents(const EEE::FieldSite (&sites)[N]) {
     const int fighters[] = {1, 1, 2, 2, 3, 3, 4, 4, 5, 6};
-    for (int region = 0; region < EEE::EngagementCount; ++region) {
+    const int totals[] = {2, 4, 5, 7, 8, 10, 11, 13, 14, 16};
+    static_assert(N % EEE::ResidentsPerEngagement == 0);
+    for (size_t group = 0; group < N; group += EEE::ResidentsPerEngagement) {
+        bool seen[EEE::ResidentsPerEngagement]{};
         int count = 0;
-        for (int slot = 0; slot < EEE::MaxDifficulty; ++slot) {
-            const auto& site = EEE::Residents[region * EEE::MaxDifficulty + slot];
-            assert(site.variant >= 0 && site.variant < 59);
-            assert(EEE::IsFighter(site.variant) == EEE::FighterSlot(slot));
-            count += EEE::IsFighter(site.variant);
-            assert(count == fighters[slot]);
+        int spawned = 0;
+        for (int level = 1; level <= EEE::MaxDifficulty; ++level) {
+            assert(EEE::ResidentsAtDifficulty(level) == totals[level - 1]);
+            while (spawned < EEE::ResidentsAtDifficulty(level)) {
+                const int slot = EEE::ResidentUnlockOrder[spawned++];
+                assert(slot >= 0 && slot < EEE::ResidentsPerEngagement && !seen[slot]);
+                seen[slot] = true;
+                const auto& site = sites[group + slot];
+                assert(site.variant >= 0 && site.variant < static_cast<int>(sizeof(EEE::Catalog) / sizeof(EEE::Catalog[0])));
+                assert(EEE::IsFighter(site.variant) == EEE::FighterSlot(slot));
+                count += EEE::IsFighter(site.variant);
+            }
+            assert(count == fighters[level - 1]);
         }
     }
 }
 
 int main() {
-    TestField();
+    TestResidents(EEE::Residents);
+    TestResidents(EEE::RiverResidents);
+    TestResidents(EEE::ValleyResidents);
     EEE::VisitBudget budget;
     int stalfos = 0;
     int wolfos = 0;
