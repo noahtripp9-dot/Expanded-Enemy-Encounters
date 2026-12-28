@@ -28,13 +28,31 @@ constexpr bool FighterSlot(int slot) {
 }
 // The original ten posts keep their slot IDs. This order interleaves the six new monster posts.
 constexpr int ResidentUnlockOrder[] = {0, 1, 3, 5, 2, 7, 10, 4, 11, 12, 6, 13, 14, 8, 9, 15};
-constexpr int ResidentsAtDifficulty(int level) {
+constexpr int ResidentsAtDifficulty(int level, bool compact = false) {
     constexpr int counts[] = {2, 4, 5, 7, 8, 10, 11, 13, 14, 16};
-    return counts[DifficultyLevel(level) - 1];
+    return compact ? DifficultyLevel(level) : counts[DifficultyLevel(level) - 1];
+}
+constexpr int ResidentSlot(int rank, bool compact) {
+    return compact ? rank : ResidentUnlockOrder[rank];
 }
 constexpr int FieldEnemyTarget(int level) {
     return EngagementCount * ResidentsAtDifficulty(level);
 }
+
+struct PursuitProgress {
+    float bestDistance = -1.0f;
+    int stalledFrames = 0;
+
+    constexpr bool Observe(float distance) {
+        if (bestDistance < 0.0f || distance < bestDistance - 38.0f) {
+            bestDistance = distance;
+            stalledFrames = 0;
+        } else if (stalledFrames < 52) {
+            ++stalledFrames;
+        }
+        return stalledFrames >= 52;
+    }
+};
 
 constexpr int FieldBossCount(int level) {
     return level < 4 ? 1 : (level < 6 ? 3 : 5);
@@ -301,6 +319,116 @@ constexpr FieldSite ValleyResidents[] = {
     {"Valley west approach", -2080, 104, -495, -16384, 25},
 };
 static_assert(sizeof(ValleyResidents) / sizeof(FieldSite) == 2 * ResidentsPerEngagement);
+
+constexpr FieldSite LakeResidents[] = {
+    {"Lake north shore", -1598, -1021, 2437, 0, 37},
+    {"Lake north shore", -2150, -874, 2000, 0, 10},
+    {"Lake north shore", -1414, -933, 2000, 0, 14},
+    {"Lake north shore", -2150, -1010, 2759, 0, 25},
+    {"Lake north shore", -1782, -916, 2046, 0, 37},
+    {"Lake north shore", -1069, -1116, 2713, 0, 10},
+    {"Lake north shore", -1345, -1058, 2506, 0, 14},
+    {"Lake north shore", -1161, -1038, 2322, 0, 25},
+    {"Lake north shore", -1575, -940, 2161, 0, 37},
+    {"Lake north shore", -2150, -894, 2230, 0, 14},
+    {"Lake north shore", -1989, -946, 2368, 0, 39},
+    {"Lake north shore", -1782, -1043, 2759, 0, 34},
+    {"Lake north shore", -1414, -1092, 2759, 0, 10},
+    {"Lake north shore", -1966, -999, 2598, 0, 25},
+    {"Lake north shore", -1759, -947, 2276, 0, 10},
+    {"Lake north shore", -1598, -1053, 2644, 0, 25},
+
+    {"Lake lab approach", -2694, -1033, 3168, 8192, 37},
+    {"Lake lab approach", -2188, -1013, 2800, 8192, 25},
+    {"Lake lab approach", -3200, -1033, 2892, 8192, 14},
+    {"Lake lab approach", -3200, -1033, 3513, 8192, 10},
+    {"Lake lab approach", -2326, -1046, 3145, 8192, 37},
+    {"Lake lab approach", -2188, -1046, 3490, 8192, 25},
+    {"Lake lab approach", -2878, -1025, 2892, 8192, 14},
+    {"Lake lab approach", -2579, -998, 2800, 8192, 10},
+    {"Lake lab approach", -3200, -1033, 3306, 8192, 37},
+    {"Lake lab approach", -2855, -1033, 3283, 8192, 14},
+    {"Lake lab approach", -2556, -1033, 3513, 8192, 34},
+    {"Lake lab approach", -3039, -1033, 3191, 8192, 39},
+    {"Lake lab approach", -2878, -1033, 3490, 8192, 25},
+    {"Lake lab approach", -2510, -1026, 3007, 8192, 10},
+    {"Lake lab approach", -2487, -1033, 3306, 8192, 25},
+    {"Lake lab approach", -2372, -1004, 2869, 8192, 10},
+};
+
+constexpr FieldSite TrailResidents[] = {
+    {"Mountain switchback", -1555, 1509, -2032, 0, 37},
+    {"Mountain switchback", -1256, 1573, -2400, 0, 42},
+    {"Mountain switchback", -1601, 1562, -2377, 0, 37},
+    {"Mountain switchback", -1900, 1429, -1710, 0, 16},
+    {"Mountain switchback", -1808, 1474, -1940, 0, 14},
+    {"Mountain switchback", -1371, 1462, -1664, 0, 3},
+    {"Mountain switchback", -1417, 1552, -2285, 0, 37},
+    {"Mountain switchback", -1624, 1459, -1756, 0, 42},
+    {"Mountain switchback", -1532, 1536, -2193, 0, 14},
+    {"Mountain switchback", -1670, 1477, -1894, 0, 37},
+    {"Mountain switchback", -1302, 1531, -2124, 0, 42},
+    {"Mountain switchback", -1348, 1496, -1894, 0, 54},
+    {"Mountain switchback", -1693, 1524, -2193, 0, 16},
+    {"Mountain switchback", -1509, 1486, -1871, 0, 3},
+    {"Mountain switchback", -1739, 1434, -1664, 0, 42},
+    {"Mountain switchback", -1785, 1453, -1802, 0, 15},
+};
+
+constexpr FieldSite MeadowResidents[] = {
+    {"Meadow upper flank", -3, 480, -2797, 0, 49},
+    {"Meadow upper flank", -302, 480, -2337, 0, 39},
+    {"Meadow upper flank", 296, 480, -3050, 0, 49},
+    {"Meadow upper flank", 296, 480, -2337, 0, 47},
+    {"Meadow upper flank", -3, 480, -2406, 0, 49},
+    {"Meadow upper flank", -302, 480, -3050, 0, 38},
+    {"Meadow upper flank", -302, 480, -2659, 0, 12},
+    {"Meadow upper flank", 296, 480, -2659, 0, 34},
+    {"Meadow upper flank", -210, 480, -2866, 0, 49},
+    {"Meadow upper flank", 204, 480, -2866, 0, 51},
+    {"Meadow upper flank", 0, 0, 0, 0, -1},
+    {"Meadow upper flank", 0, 0, 0, 0, -1},
+    {"Meadow upper flank", 0, 0, 0, 0, -1},
+    {"Meadow upper flank", 0, 0, 0, 0, -1},
+    {"Meadow upper flank", 0, 0, 0, 0, -1},
+    {"Meadow upper flank", 0, 0, 0, 0, -1},
+};
+
+constexpr FieldSite ColossusResidents[] = {
+    {"Colossus east dunes", 1955, 124, -263, 16384, 22},
+    {"Colossus east dunes", 1380, 194, -930, 16384, 25},
+    {"Colossus east dunes", 2530, 59, 335, 16384, 51},
+    {"Colossus east dunes", 1380, 155, 404, 16384, 42},
+    {"Colossus east dunes", 1955, 92, 358, 16384, 22},
+    {"Colossus east dunes", 2530, 91, -930, 16384, 16},
+    {"Colossus east dunes", 2277, 92, -10, 16384, 56},
+    {"Colossus east dunes", 1955, 137, -861, 16384, 25},
+    {"Colossus east dunes", 2507, 92, -631, 16384, 51},
+    {"Colossus east dunes", 1656, 139, -263, 16384, 22},
+    {"Colossus east dunes", 2530, 82, -332, 16384, 3},
+    {"Colossus east dunes", 1380, 161, -171, 16384, 42},
+    {"Colossus east dunes", 1656, 157, -562, 16384, 39},
+    {"Colossus east dunes", 1702, 121, 59, 16384, 25},
+    {"Colossus east dunes", 2208, 114, -562, 16384, 16},
+    {"Colossus east dunes", 1656, 162, -861, 16384, 1},
+
+    {"Colossus ruins approach", -656, -26, -931, -16384, 22},
+    {"Colossus ruins approach", -1070, 19, -1460, -16384, 25},
+    {"Colossus ruins approach", -1070, -22, -494, -16384, 51},
+    {"Colossus ruins approach", -242, -23, -1460, -16384, 16},
+    {"Colossus ruins approach", -242, -32, -1023, -16384, 22},
+    {"Colossus ruins approach", -242, -32, -425, -16384, 42},
+    {"Colossus ruins approach", -909, -23, -770, -16384, 56},
+    {"Colossus ruins approach", -1070, -8, -1023, -16384, 25},
+    {"Colossus ruins approach", -679, -31, -701, -16384, 51},
+    {"Colossus ruins approach", -863, -18, -977, -16384, 22},
+    {"Colossus ruins approach", -656, -13, -1368, -16384, 39},
+    {"Colossus ruins approach", -656, -32, -471, -16384, 16},
+    {"Colossus ruins approach", -380, -32, -724, -16384, 42},
+    {"Colossus ruins approach", -886, -11, -1230, -16384, 3},
+    {"Colossus ruins approach", -472, -24, -1161, -16384, 25},
+    {"Colossus ruins approach", -863, -30, -563, -16384, 1},
+};
 
 constexpr FieldSite Commanders[] = {
     {"East of Lon Lon Ranch", -850, 180, 5700, 0, 9}, // Iron Knuckle (Black)

@@ -123,10 +123,8 @@ struct EnemyVariant {
 constexpr EnemyVariant Stalfos{"Stalfos", ACTOR_EN_TEST, 2, 2};
 constexpr EnemyVariant Wolfos{"Wolfos", ACTOR_EN_WF, -256, 0};
 constexpr EnemyVariant RedTektite{"Red Tektite", ACTOR_EN_TITE, -1, -1};
-constexpr EnemyVariant TorchSlug{"Torch Slug", ACTOR_EN_BW, 0, 0};
 constexpr EnemyVariant Guay{"Guay", ACTOR_EN_CROW, 0, 0};
 constexpr EnemyVariant Keese{"Keese", ACTOR_EN_FIREFLY, 2, 2};
-constexpr EnemyVariant DekuBaba{"Deku Baba", ACTOR_EN_DEKUBABA, 0, 0};
 struct FieldMember {
     const EEE::FieldSite* site = nullptr;
     EnemyVariant variant{};
@@ -148,6 +146,9 @@ struct FieldMember {
     bool unloading = false;
     int navigationSide = 1;
     int navigationTime = 0;
+    EEE::PursuitProgress progress{};
+    Vec3f progressGoal{};
+    int submergedFrames = 0;
     int vaultFrame = 0;
     int vaultDuration = 18;
     float vaultHeight = 125.0f;
@@ -174,6 +175,7 @@ struct FieldVisit {
     bool configurationPending = false;
     unsigned int bridgeProbeFrame = 0;
     bool bridgeTraversable = false;
+    unsigned int nextAdaptiveProbe = 0;
     FieldMember members[EEE::MaxFieldResidents + EEE::MaxFieldBosses]{};
 };
 
@@ -197,7 +199,6 @@ FieldMember* FindResident(Actor* actor) {
 }
 
 constexpr int GuayCap = 2;
-constexpr int TrailCapPerSpecies = 2;
 
 struct EncounterSlot {
     const EnemyVariant* variant;
@@ -212,10 +213,6 @@ struct Encounter {
 };
 
 constexpr Encounter Encounters[] = {
-    {SCENE_LAKE_HYLIA, 0, EncounterKind::Overworld, {&Stalfos, 2}, {}},
-    {SCENE_DEATH_MOUNTAIN_TRAIL, 0, EncounterKind::Overworld, {&RedTektite, TrailCapPerSpecies}, {&TorchSlug, TrailCapPerSpecies}},
-    {SCENE_SACRED_FOREST_MEADOW, 0, EncounterKind::Overworld, {&DekuBaba, 2}, {&Wolfos, 2}},
-    {SCENE_DESERT_COLOSSUS, 0, EncounterKind::Overworld, {&Keese, 2}, {&RedTektite, 2}},
     {SCENE_FIRE_TEMPLE, 0, EncounterKind::DungeonLobby, {&Stalfos, 1}, {}},
     {SCENE_FIRE_TEMPLE, FireTempleTorchSlugRoom, EncounterKind::ClearShutter, {&Stalfos, 1}, {}},
     {SCENE_FOREST_TEMPLE, ForestChestRoom, EncounterKind::ClearChest, {&Stalfos, 1}, {}},
@@ -261,11 +258,16 @@ struct ResidentRegion {
     int groups;
     bool hasBosses;
     float chaseLimit;
+    bool compact = false;
 };
 constexpr ResidentRegion ResidentRegions[] = {
     {SCENE_HYRULE_FIELD, 0, "Hyrule Field", "HyruleField", EEE::Residents, EEE::EngagementCount, true, 4600.0f},
     {SCENE_ZORAS_RIVER, 0, "Zora's River", "ZorasRiver", EEE::RiverResidents, 2, false, 10000.0f},
     {SCENE_GERUDO_VALLEY, 0, "Gerudo Valley", "GerudoValley", EEE::ValleyResidents, 2, false, 8500.0f},
+    {SCENE_LAKE_HYLIA, 0, "Lake Hylia", "LakeHylia", EEE::LakeResidents, 2, false, 4600.0f},
+    {SCENE_DEATH_MOUNTAIN_TRAIL, 0, "Death Mountain Trail", "DeathMountainTrail", EEE::TrailResidents, 1, false, 4600.0f},
+    {SCENE_SACRED_FOREST_MEADOW, 0, "Sacred Forest Meadow", "SacredForestMeadow", EEE::MeadowResidents, 1, false, 3400.0f, true},
+    {SCENE_DESERT_COLOSSUS, 0, "Desert Colossus", "DesertColossus", EEE::ColossusResidents, 2, false, 4600.0f},
 };
 
 const ResidentRegion* RegionForScene(int scene) {
@@ -278,6 +280,10 @@ const ResidentRegion* RegionForScene(int scene) {
 bool InRegionPreset(const ResidentRegion& region, int variant) {
     const auto* end = region.sites + region.groups * EEE::ResidentsPerEngagement;
     return std::any_of(region.sites, end, [&](const EEE::FieldSite& site) { return site.variant == variant; });
+}
+
+int RegionResidentTarget(const ResidentRegion& region, int level) {
+    return region.groups * EEE::ResidentsAtDifficulty(level, region.compact);
 }
 
 std::string FieldRosterSetting(int index) {
@@ -692,11 +698,12 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
         int distribution[std::size(EEE::Catalog)]{};
         int fighters = 0;
         int fighterAllowance = 0;
-        for (int index = 0; index < EEE::ResidentsAtDifficulty(fieldVisit.difficulty); ++index) {
-            const int post = EEE::ResidentUnlockOrder[index];
+        for (int index = 0; index < EEE::ResidentsAtDifficulty(fieldVisit.difficulty, region.compact); ++index) {
+            const int post = EEE::ResidentSlot(index, region.compact);
             fighterAllowance += EEE::FighterSlot(post);
             const int slot = group * EEE::ResidentsPerEngagement + post;
             const auto& site = region.sites[slot];
+            if (site.variant < 0) continue;
             int selected = custom ? -1 : site.variant;
             for (size_t i = 0; custom && i < pool.size(); ++i) {
                 const int variant = pool[(group + i) % pool.size()];
@@ -724,8 +731,8 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
         plan(slot, site, BossChoice(configured) ? configured : site.variant, true);
         fieldVisit.bossCount += fieldVisit.members[slot].site != nullptr;
     }
-    SPDLOG_INFO("[EEE field] Prototype 16 {} level {}: {} of {} residents planned, {} bosses, custom={}",
-                region.name, fieldVisit.difficulty, fieldVisit.count, region.groups * EEE::ResidentsAtDifficulty(fieldVisit.difficulty),
+    SPDLOG_INFO("[EEE field] Prototype 17 {} level {}: {} of {} residents planned, {} bosses, custom={}",
+                region.name, fieldVisit.difficulty, fieldVisit.count, RegionResidentTarget(region, fieldVisit.difficulty),
                 fieldVisit.bossCount, custom);
 }
 
@@ -979,11 +986,21 @@ void ReleaseResidentToPost(FieldMember& member, Vec3f post, int cooldown) {
     member.returning = false;
     member.pursuitMemory = 0;
     member.vaultFrame = 0;
+    member.progress = {};
+    member.submergedFrames = 0;
     member.attempts = 0;
     member.cooldown = cooldown;
     member.assigned = post;
     member.savedYaw = static_cast<s16>(member.site->yaw);
     Actor_Kill(member.actor);
+}
+
+bool RiverSubmerged(PlayState* play, const FieldMember& member, float& surface) {
+    if (member.scene != SCENE_ZORAS_RIVER || !Walking(member.actor->id, member.variant.params) ||
+        member.actor->id == ACTOR_EN_TITE) return false;
+    const Vec3f& pos = member.actor->world.pos;
+    WaterBox* water = nullptr;
+    return WaterBox_GetSurface1(play, &play->colCtx, pos.x, pos.z, &surface, &water) && pos.y < surface - 15.0f;
 }
 
 bool PilotTerrainRecovery(PlayState* play, const FieldMember& member, const Player& player) {
@@ -995,12 +1012,7 @@ bool PilotTerrainRecovery(PlayState* play, const FieldMember& member, const Play
     if (member.scene == SCENE_GERUDO_VALLEY) {
         if (pos.y > -700.0f || target.y < -350.0f) return false;
     } else if (member.scene == SCENE_ZORAS_RIVER) {
-        if (!Walking(actor->id, member.variant.params) || actor->id == ACTOR_EN_TITE ||
-            pos.y > target.y - 110.0f) return false;
-        WaterBox* water = nullptr;
-        float surface = 0.0f;
-        if (!WaterBox_GetSurface1(play, &play->colCtx, pos.x, pos.z, &surface, &water) ||
-            pos.y > surface - 20.0f) return false;
+        if (member.submergedFrames < 100 || pos.y > target.y - 65.0f) return false;
     } else {
         return false;
     }
@@ -1023,6 +1035,12 @@ void PursuitFrame(PlayState* play, const ResidentRegion& region) {
         if (!actor || !member.spawned || member.unloading || member.defeated || member.savedHealth <= 0 || !actor->update) continue;
         const Vec3f post{static_cast<float>(member.site->x), static_cast<float>(member.site->y),
                          static_cast<float>(member.site->z)};
+        float waterSurface;
+        if (RiverSubmerged(play, member, waterSurface)) {
+            if (member.submergedFrames < 120) ++member.submergedFrames;
+        } else {
+            member.submergedFrames = 0;
+        }
         if (play->csCtx.state == CS_STATE_IDLE && PilotTerrainRecovery(play, member, *player)) {
             SPDLOG_INFO("[EEE traversal] {} stranded; returning to {} with {} health",
                         member.variant.name, member.site->territory, member.savedHealth);
@@ -1093,7 +1111,8 @@ void PreparePursuer(Actor* actor, PlayState* play) {
             actor->home.pos.y += id == ACTOR_EN_PEEHAT && member->variant.catalogParams != 1 ? 0.0f :
                                      (member->height > 0 ? member->height : 80.0f);
         }
-    } else if (Walking(id, member->variant.params) && id != ACTOR_EN_SKJ) {
+    } else if (Walking(id, member->variant.params) && id != ACTOR_EN_SKJ && id != ACTOR_EN_WF) {
+        // Wolfos emergence anchors world Y to home Y before becoming visible.
         actor->home.pos = actor->world.pos;
     } else if (id == ACTOR_EN_SKJ) {
         actor->home.pos = actor->world.pos; // retreat recovers here rather than despawning
@@ -1204,61 +1223,124 @@ bool ArcSegmentClear(PlayState* play, Vec3f from, Vec3f to) {
     return true;
 }
 
-bool TryPilotJump(PlayState* play, Actor* actor, FieldMember& member, const PilotRoute& route) {
-    if (member.vaultCooldown > 0 || !route.jump) return false;
-    const PilotLink& link = *route.jump;
-    Vec3f landing = route.backwards ? link.from : link.to;
+bool StartTraversal(PlayState* play, Actor* actor, FieldMember& member, Vec3f landing,
+                    float arcHeight, int frames, const char* route) {
     const Vec3f start = actor->world.pos;
-    float floor;
-    if (std::fabs(start.y - route.goal.y) > 45.0f ||
-        !TraversalFloor(play, landing, landing.y, floor, 35.0f)) return false;
-    landing.y = floor;
-
+    const float floor = landing.y;
     constexpr float footprint[][2] = {{-26,0}, {26,0}, {0,-26}, {0,26}};
     for (const auto& offset : footprint) {
         Vec3f edge{landing.x + offset[0], landing.y, landing.z + offset[1]};
         if (!TraversalFloor(play, edge, floor, edge.y, 18.0f)) return false;
     }
+
     const Player* player = GET_PLAYER(play);
-    if (DistanceXZSquared(player->actor.world.pos, landing) < 85.0f * 85.0f &&
-        std::fabs(player->actor.world.pos.y - floor) < 80.0f) return false;
+    if (DistanceXZSquared(player->actor.world.pos, landing) < 100.0f * 100.0f &&
+        std::fabs(player->actor.world.pos.y - floor) < 85.0f) return false;
     for (Actor* other = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; other; other = other->next) {
         if (other != actor && other->update && std::fabs(other->world.pos.y - floor) < 90.0f &&
-            DistanceXZSquared(other->world.pos, landing) < 58.0f * 58.0f) return false;
+            DistanceXZSquared(other->world.pos, landing) < 65.0f * 65.0f) return false;
     }
     for (const auto& other : fieldVisit.members) {
         if (&other != &member && other.actor && other.vaultFrame &&
-            DistanceXZSquared(other.vaultEnd, landing) < 58.0f * 58.0f &&
+            DistanceXZSquared(other.vaultEnd, landing) < 65.0f * 65.0f &&
             std::fabs(other.vaultEnd.y - floor) < 90.0f) return false;
     }
-    // Start the arc only when the endpoint and the body path both fit.
+
     Vec3f prev = start;
-    for (int step = 1; step <= link.frames; ++step) {
-        const Vec3f next = TraversalArc(start, landing, link.arcHeight, static_cast<float>(step) / link.frames);
+    for (int step = 1; step <= frames; ++step) {
+        const Vec3f next = TraversalArc(start, landing, arcHeight, static_cast<float>(step) / frames);
         if (!ArcSegmentClear(play, prev, next)) return false;
         prev = next;
     }
     if (!NavigationAnimation(actor, true)) return false;
     member.vaultStart = start;
     member.vaultEnd = landing;
-    member.vaultDuration = link.frames;
-    member.vaultHeight = link.arcHeight;
+    member.vaultDuration = frames;
+    member.vaultHeight = arcHeight;
     member.vaultFrame = 1;
+    member.progress = {};
     actor->world.rot.y = actor->shape.rot.y = Math_Vec3f_Yaw(&actor->world.pos, &landing);
-    SPDLOG_INFO("[EEE traversal] {} using {}", member.variant.name, link.name);
+    SPDLOG_INFO("[EEE traversal] {} using {}", member.variant.name, route);
     return true;
+}
+
+bool TryPilotJump(PlayState* play, Actor* actor, FieldMember& member, const PilotRoute& route) {
+    const PilotLink& link = *route.jump;
+    Vec3f landing = route.backwards ? link.from : link.to;
+    if (!TraversalFloor(play, landing, landing.y, landing.y, 35.0f)) return false;
+    return StartTraversal(play, actor, member, landing, link.arcHeight, link.frames, link.name);
+}
+
+bool PlayerCombatFloor(PlayState* play, Vec3f& floor) {
+    const Actor& player = GET_PLAYER(play)->actor;
+    floor = player.world.pos;
+    if (player.floorHeight <= BGCHECK_Y_MIN || player.floorHeight > floor.y + 28.0f ||
+        floor.y - player.floorHeight > 550.0f) return false;
+    floor.y = player.floorHeight;
+    return TraversalFloor(play, floor, floor.y, floor.y, 28.0f);
+}
+
+bool TryAdaptiveJump(PlayState* play, Actor* actor, FieldMember& member, Vec3f target, bool waterEscape) {
+    const Vec3f start = actor->world.pos;
+    const unsigned int frame = play->gameplayFrames;
+    if (member.vaultCooldown > 0 || frame < fieldVisit.nextAdaptiveProbe) return false;
+    fieldVisit.nextAdaptiveProbe = frame + 3;
+    member.vaultCooldown = 24;
+
+    Vec3f floorTarget;
+    if (PlayerCombatFloor(play, floorTarget)) target = floorTarget;
+    else if (!waterEscape) return false;
+
+    // Never use adaptive movement to bypass Valley's story-dependent bridge.
+    if (member.scene == SCENE_GERUDO_VALLEY && (start.y < -320.0f ||
+        ((start.x < 0.0f) != (target.x < 0.0f) && std::fabs(start.x) < 900.0f))) return false;
+
+    const float gap = std::sqrt(DistanceXZSquared(start, target));
+    if (!waterEscape && gap > 1050.0f) return false;
+    const s16 yaw = Math_Vec3f_Yaw(&actor->world.pos, &target);
+    constexpr int angles[] = {0, 0x1400, -0x1400, 0x2800, -0x2800};
+    const float firstRange = gap < 260.0f ? 105.0f : 195.0f;
+    const float ranges[] = {firstRange, 305.0f, 425.0f};
+    for (float range : ranges) {
+        for (int offset : angles) {
+            Vec3f landing{start.x + range * Math_SinS(yaw + offset), target.y,
+                          start.z + range * Math_CosS(yaw + offset)};
+            if (!TraversalFloor(play, landing, target.y, landing.y, waterEscape ? 115.0f : 74.0f)) continue;
+            const float rise = landing.y - start.y;
+            if (rise > 430.0f || rise < -555.0f) continue;
+            const float progress = gap - std::sqrt(DistanceXZSquared(landing, target));
+            if (!waterEscape && progress < 45.0f &&
+                std::fabs(target.y - start.y) - std::fabs(target.y - landing.y) < 100.0f) continue;
+
+            const float height = std::max(105.0f, std::fabs(rise) * 0.65f);
+            const int duration = 22 + static_cast<int>(std::min(16.0f, std::fabs(rise) / 30.0f + range / 75.0f));
+            if (StartTraversal(play, actor, member, landing, height, duration,
+                               waterEscape ? "dry-bank escape" : "checked terrain link")) return true;
+        }
+    }
+    return false;
 }
 
 s32 MovePursuer(Actor* actor) {
     PlayState* play = gPlayState;
     auto* member = FindResident(actor);
-    if (play == nullptr || member == nullptr || member->actor != actor || (!member->alerted && !member->returning) ||
-        member->defeated || actor->colChkInfo.health == 0 || actor->colorFilterTimer != 0 ||
-        actor->init != nullptr || play->transitionTrigger != TRANS_TRIGGER_OFF ||
-        play->transitionMode != TRANS_MODE_OFF || play->csCtx.state != CS_STATE_IDLE ||
-        (GET_PLAYER(play)->stateFlags1 & PLAYER_STATE1_DEAD)) return false;
-    if (!NavigationAnimation(actor, false)) { member->vaultFrame = 0; return false; }
+    if (!play || !member || member->actor != actor) return false;
+    const Player* player = GET_PLAYER(play);
+    if ((!member->alerted && !member->returning) || member->defeated || actor->colChkInfo.health == 0 ||
+        actor->colorFilterTimer != 0 || actor->init != nullptr || play->transitionTrigger != TRANS_TRIGGER_OFF ||
+        play->transitionMode != TRANS_MODE_OFF || play->csCtx.state != CS_STATE_IDLE || !player ||
+        (player->stateFlags1 & PLAYER_STATE1_DEAD)) {
+        if (member->vaultFrame > 0) {
+            member->vaultFrame = 0;
+            member->vaultCooldown = 50;
+        }
+        return false;
+    }
     if (member->vaultFrame > 0) {
+        if (member->vaultDuration == 18 && !NavigationAnimation(actor, false)) {
+            member->vaultFrame = 0;
+            return false;
+        }
         const float t = static_cast<float>(member->vaultFrame) / member->vaultDuration;
         const Vec3f next = TraversalArc(member->vaultStart, member->vaultEnd, member->vaultHeight, t);
         Vec3f a = actor->world.pos, b = next;
@@ -1273,27 +1355,51 @@ s32 MovePursuer(Actor* actor) {
         actor->velocity.y = 0;
         if (++member->vaultFrame > member->vaultDuration) {
             member->vaultFrame = 0;
-            member->vaultCooldown = 35;
+            member->vaultCooldown = member->vaultDuration == 18 ? 35 : 55;
             actor->world.pos = member->vaultEnd;
         }
         return true;
     }
+    if (!NavigationAnimation(actor, false)) return false;
+    float riverSurface;
+    const bool wet = RiverSubmerged(play, *member, riverSurface);
+    const Vec3f playerPosition = player->actor.world.pos;
+    if (wet && riverSurface - actor->world.pos.y < 100.0f && member->submergedFrames >= 12 &&
+        !member->returning && TryAdaptiveJump(play, actor, *member, playerPosition, true)) return true;
+
     // Native close combat, jumps, damage and negative-speed recovery remain authoritative.
     if (!Walking(actor->id, member->variant.params) || actor->id == ACTOR_EN_TITE || actor->id == ACTOR_EN_SKJ ||
         !(actor->bgCheckFlags & 1) || actor->velocity.y > 0.5f || actor->speedXZ < 0.0f ||
         actor->speedXZ > 12.0f) return false;
-    const Vec3f target = member->returning ? actor->home.pos : GET_PLAYER(play)->actor.world.pos;
-    if (actor->xzDistToPlayer < 280.0f &&
-        (member->returning || member->scene == SCENE_HYRULE_FIELD || std::fabs(actor->yDistToPlayer) < 95.0f)) {
-        return false;
+    const Vec3f target = member->returning ? actor->home.pos : playerPosition;
+    if (actor->xzDistToPlayer < 280.0f) {
+        if (member->returning || member->scene == SCENE_HYRULE_FIELD) return false;
+        Vec3f eye = actor->world.pos;
+        eye.y += 48.0f;
+        if (std::fabs(actor->yDistToPlayer) < 95.0f && ClearSegment(play, eye, player->actor.focus.pos)) {
+            member->progress = {};
+            return false;
+        }
     }
     const PilotRoute route = PursuitRoute(play, *member, actor->world.pos, target);
     const float routeDistance = DistanceXZSquared(actor->world.pos, route.goal);
-    if (route.jump && routeDistance < 24.0f * 24.0f && std::fabs(actor->world.pos.y - route.goal.y) < 45.0f) {
-        if (member->vaultCooldown == 0 && !TryPilotJump(play, actor, *member, route)) member->vaultCooldown = 12;
+    if (DistanceXZSquared(route.goal, member->progressGoal) > 240.0f * 240.0f ||
+        std::fabs(route.goal.y - member->progressGoal.y) > 100.0f) {
+        member->progress = {};
+        member->progressGoal = route.goal;
+    }
+    const bool stalled = member->progress.Observe(std::sqrt(routeDistance));
+    if (route.jump && routeDistance < 32.0f * 32.0f && std::fabs(actor->world.pos.y - route.goal.y) < 45.0f) {
+        if (member->vaultCooldown == 0 && !TryPilotJump(play, actor, *member, route)) {
+            if (stalled && member->scene != SCENE_HYRULE_FIELD &&
+                TryAdaptiveJump(play, actor, *member, target, false)) return true;
+            member->vaultCooldown = 12;
+        }
         return true;
     }
     if (route.holdsAtGoal && routeDistance < 65.0f * 65.0f) return true;
+    if (stalled && member->scene != SCENE_HYRULE_FIELD && !member->returning && !route.onBridge &&
+        !route.holdsAtGoal && TryAdaptiveJump(play, actor, *member, target, false)) return true;
 
     if (member->navigationTime > 0) --member->navigationTime;
     const float speed = actor->speedXZ;
@@ -1364,7 +1470,8 @@ s32 MovePursuer(Actor* actor) {
     }
     member->navigationSide *= -1;
     member->navigationTime = 30;
-    return route.onBridge || route.holdsAtGoal;
+    // Prevent native forward motion from undoing the dry-footprint check at these obstacles.
+    return route.onBridge || route.holdsAtGoal || (route.jump && !wet);
 }
 
 DoorShutter* FindClearShutter(PlayState* play, int shutterIndex) {
@@ -1780,8 +1887,12 @@ void UpdateLocalSmoke() {
         return;
     }
     const bool field = test.scene == SCENE_HYRULE_FIELD;
-    const int primary = field ? fieldVisit.members[0].spawned : budget.Spawned(EEE::SpawnSlot::Primary);
-    const int secondary = field ? fieldVisit.members[1].spawned : budget.Spawned(EEE::SpawnSlot::Secondary);
+    const bool residentScene = RegionForScene(test.scene) != nullptr;
+    int activeResidents = 0;
+    for (const auto& member : fieldVisit.members) activeResidents += member.spawned && member.actor != nullptr;
+    const int primary = residentScene ? (activeResidents >= test.primary) : budget.Spawned(EEE::SpawnSlot::Primary);
+    const int secondary = residentScene ? (test.secondary != 0 && activeResidents >= test.primary + test.secondary)
+                                        : budget.Spawned(EEE::SpawnSlot::Secondary);
     if (field && std::strcmp(test.name, "field-max") == 0 && fieldVisit.prepared &&
         fieldVisit.count != EEE::MaxFieldResidents) {
         finished = true;
@@ -1803,7 +1914,7 @@ void UpdateLocalSmoke() {
                 ++ready;
             }
         }
-        if (ready == primary + secondary || (field && ready > primary + secondary)) {
+        if (ready == primary + secondary || (residentScene && ready > primary + secondary)) {
             if (test.fieldReentry && !leftField) {
                 leftField = true;
                 stableFrames = 0;
@@ -1829,7 +1940,7 @@ void UpdateLocalSmoke() {
         const auto& pos = GET_PLAYER(play)->actor.world.pos;
         SPDLOG_ERROR("[EEE smoke] FAIL {} entrance {} at ({}, {}, {}): primary {}/{}, secondary {}/{}, attempts {}",
                      test.name, gSaveContext.entranceIndex, pos.x, pos.y, pos.z, primary, test.primary, secondary,
-                     test.secondary, field ? fieldVisit.attempts : budget.Attempts());
+                     test.secondary, residentScene ? fieldVisit.attempts : budget.Attempts());
     }
 }
 
@@ -1967,7 +2078,7 @@ void DrawFieldRoster(WidgetInfo&) {
     }
     const int level = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5));
     ImGui::TextDisabled("%s | up to %d residents + %d bosses", custom ? "Custom" : "Regional formations",
-                        region.groups * EEE::ResidentsAtDifficulty(level), region.hasBosses && FieldBossesEnabled() ? EEE::FieldBossCount(level) : 0);
+                        RegionResidentTarget(region, level), region.hasBosses && FieldBossesEnabled() ? EEE::FieldBossCount(level) : 0);
     ImGui::TextDisabled("EEE active budget: %d / %d reserved", ReservedResidentCost(), ConfiguredActiveLimit());
     if (fieldVisit.configurationPending) ImGui::TextDisabled("Changes pending until nearby combat ends");
     ImGui::PopID();
@@ -2075,6 +2186,35 @@ extern "C" s32 EEE_FieldEngaged(Actor* actor) {
 
 extern "C" s32 EEE_IsFieldResident(Actor* actor) {
     return FindResident(actor) != nullptr;
+}
+
+extern "C" s32 EEE_WolfosCanEmerge(Actor* actor, PlayState* play) {
+    const auto* member = FindResident(actor);
+    const Player* player = GET_PLAYER(play);
+    if (!member || member->actor != actor || member->defeated || member->returning || !player ||
+        (player->stateFlags1 & PLAYER_STATE1_DEAD) || play->csCtx.state != CS_STATE_IDLE ||
+        play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF ||
+        actor->xzDistToPlayer > 950.0f) return false;
+    float ground;
+    if (!TraversalFloor(play, actor->home.pos, actor->home.pos.y, ground, 28.0f)) return false;
+    Vec3f eye{actor->home.pos.x, ground + 52.0f, actor->home.pos.z};
+    return actor->xzDistToPlayer < 240.0f ||
+        (std::fabs(player->actor.world.pos.y - ground) < 230.0f && ClearSegment(play, eye, player->actor.focus.pos));
+}
+
+extern "C" void EEE_WolfosReady(Actor* actor) {
+    if (const auto* member = FindResident(actor); member && member->actor == actor) {
+        SPDLOG_INFO("[EEE Wolfos] emerged and ready at {}", member->site->territory);
+    }
+}
+
+extern "C" void EEE_LogLakeHorseGuard(PlayState* play, Actor* horse, s32 badFloor) {
+    static unsigned int lastFrame = 0;
+    if (play->gameplayFrames >= lastFrame && play->gameplayFrames - lastFrame < 45 && lastFrame != 0) return;
+    lastFrame = play->gameplayFrames;
+    SPDLOG_INFO("[EEE Lake horse] corrected mounted {} at entrance {} ({}, {}, {})",
+                badFloor ? "unsupported step" : "wall crossing", gSaveContext.entranceIndex,
+                horse->world.pos.x, horse->world.pos.y, horse->world.pos.z);
 }
 
 extern "C" void EEE_EndFieldSpawn() { if (!spawnOwners.empty()) spawnOwners.pop_back(); }

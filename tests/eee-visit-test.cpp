@@ -24,7 +24,7 @@ static_assert(!EEE::UniqueVariant(13) && EEE::UniqueVariant(2));
 static_assert(EEE::FieldBossCount(1) == 1 && EEE::FieldBossCount(4) == 3 && EEE::FieldBossCount(10) == 5);
 
 template <size_t N>
-void TestResidents(const EEE::FieldSite (&sites)[N]) {
+void TestResidents(const EEE::FieldSite (&sites)[N], bool compact = false) {
     const int fighters[] = {1, 1, 2, 2, 3, 3, 4, 4, 5, 6};
     const int totals[] = {2, 4, 5, 7, 8, 10, 11, 13, 14, 16};
     static_assert(N % EEE::ResidentsPerEngagement == 0);
@@ -33,9 +33,9 @@ void TestResidents(const EEE::FieldSite (&sites)[N]) {
         int count = 0;
         int spawned = 0;
         for (int level = 1; level <= EEE::MaxDifficulty; ++level) {
-            assert(EEE::ResidentsAtDifficulty(level) == totals[level - 1]);
-            while (spawned < EEE::ResidentsAtDifficulty(level)) {
-                const int slot = EEE::ResidentUnlockOrder[spawned++];
+            assert(EEE::ResidentsAtDifficulty(level, compact) == (compact ? level : totals[level - 1]));
+            while (spawned < EEE::ResidentsAtDifficulty(level, compact)) {
+                const int slot = EEE::ResidentSlot(spawned++, compact);
                 assert(slot >= 0 && slot < EEE::ResidentsPerEngagement && !seen[slot]);
                 seen[slot] = true;
                 const auto& site = sites[group + slot];
@@ -52,6 +52,18 @@ int main() {
     TestResidents(EEE::Residents);
     TestResidents(EEE::RiverResidents);
     TestResidents(EEE::ValleyResidents);
+    TestResidents(EEE::LakeResidents);
+    TestResidents(EEE::TrailResidents);
+    TestResidents(EEE::MeadowResidents, true);
+    TestResidents(EEE::ColossusResidents);
+
+    EEE::PursuitProgress progress;
+    assert(!progress.Observe(500.0f));
+    for (int frame = 0; frame < 51; ++frame) assert(!progress.Observe(490.0f));
+    assert(progress.Observe(490.0f));
+    assert(!progress.Observe(450.0f));
+    for (int frame = 0; frame < 100; ++frame) assert(!progress.Observe(420.0f - frame * 3.0f));
+
     EEE::VisitBudget budget;
     int stalfos = 0;
     int wolfos = 0;

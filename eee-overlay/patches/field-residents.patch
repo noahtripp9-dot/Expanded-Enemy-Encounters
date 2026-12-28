@@ -653,8 +653,37 @@
                      // Check if the Arwing should fire its laser.
 --- a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
 +++ b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
+@@ -10,6 +10,10 @@
+ #include "objects/object_wf/object_wf.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+ #include "soh/ResourceManagerHelpers.h"
++
++extern s32 EEE_IsFieldResident(Actor* actor);
++extern s32 EEE_WolfosCanEmerge(Actor* actor, PlayState* play);
++extern void EEE_WolfosReady(Actor* actor);
+
+ #define FLAGS (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED)
+
+@@ -385,7 +389,8 @@
+     if (this->actionTimer >= 6) {
+         this->actor.world.pos.y = this->actor.home.pos.y - 5.0f;
+
+-        if (this->actor.xzDistToPlayer < 240.0f) {
++        if (EEE_IsFieldResident(&this->actor) ? EEE_WolfosCanEmerge(&this->actor, play)
++                                             : this->actor.xzDistToPlayer < 240.0f) {
+             this->actionTimer = 5;
+             this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED;
+
+@@ -410,6 +415,7 @@
+             this->actor.scale.y = this->actor.scale.x;
+             this->actor.gravity = -2.0f;
+             EnWf_SetupWait(this);
++            EEE_WolfosReady(&this->actor);
+         }
+     }
+ }
 @@ -1496,3 +1496,12 @@
- 
+
      return false;
  }
 +
@@ -666,3 +695,75 @@
 +    }
 +    return allowed;
 +}
+--- a/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
++++ b/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
+@@ -2901,6 +2901,61 @@
+     }
+ }
+
++// Sweep the mounted footprint at the short Lake--Field exit corridor. Native floor checks
++// probe front and back, so a shallow approach can still miss the wall on the horse's flank.
++extern void EEE_LogLakeHorseGuard(PlayState* play, Actor* horse, s32 badFloor);
++
++static void EnHorse_CheckLakeExitFootprint(EnHorse* this, PlayState* play, Player* player) {
++    Actor* horse = &this->actor;
++    Vec3f previous = this->lastPos;
++    Vec3f current = horse->world.pos;
++    s32 atLake = play->sceneNum == SCENE_LAKE_HYLIA &&
++                 fabsf(previous.x + 2093.0f) < 430.0f && previous.z > -300.0f && previous.z < 1275.0f;
++    s32 atField = play->sceneNum == SCENE_HYRULE_FIELD && gSaveContext.entranceIndex == ENTR_HYRULE_FIELD_FENCE_EXIT &&
++                  fabsf(previous.x + 5891.0f) < 480.0f && fabsf(previous.z - 15676.0f) < 650.0f;
++    if ((!atLake && !atField) || player->rideActor != horse || !(player->stateFlags1 & PLAYER_STATE1_ON_HORSE) ||
++        !this->playerControlled || (this->stateFlags & ENHORSE_JUMPING) ||
++        play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF ||
++        play->csCtx.state != CS_STATE_IDLE) {
++        return;
++    }
++
++    if (fabsf(previous.x - current.x) + fabsf(previous.z - current.z) < 0.5f) {
++        return;
++    }
++    Vec3f floorProbe = previous;
++    floorProbe.y += 65.0f;
++    CollisionPoly* floorPoly;
++    f32 safeFloor;
++    if (EnHorse_CalcFloorHeight(this, play, &floorProbe, &floorPoly, &safeFloor) != 0 ||
++        fabsf(safeFloor - previous.y) > 48.0f) {
++        return;
++    }
++
++    floorProbe = current;
++    floorProbe.y += 65.0f;
++    f32 nextFloor;
++    s32 badFloor = EnHorse_CalcFloorHeight(this, play, &floorProbe, &floorPoly, &nextFloor) != 0 ||
++                   nextFloor < safeFloor - 72.0f;
++    s32 crossedWall = false;
++    s16 sideYaw = this->lastYaw + 0x4000;
++    for (s32 side = -1; side <= 1 && !crossedWall; ++side) {
++        Vec3f from;
++        Vec3f to;
++        Vec3f hit;
++        s32 bgId;
++        CollisionPoly* poly;
++        EnHorse_Vec3fOffset(&previous, sideYaw, side * 21.0f, 52.0f, &from);
++        EnHorse_Vec3fOffset(&current, sideYaw, side * 21.0f, 52.0f, &to);
++        crossedWall = BgCheck_EntityLineTest1(&play->colCtx, &from, &to, &hit, &poly, 1, 0, 0, 1, &bgId);
++    }
++    if (badFloor || crossedWall) {
++        EnHorse_ObstructMovement(this, play, 4, false);
++        horse->velocity.y = 0.0f;
++        EEE_LogLakeHorseGuard(play, horse, badFloor);
++    }
++}
++
+ void EnHorse_CheckFloors(EnHorse* this, PlayState* play) {
+     s32 status;
+     CollisionPoly* frontFloor;
+@@ -3568,6 +3623,7 @@
+         if (!(this->stateFlags & ENHORSE_FLAG_24)) {
+             EnHorse_UpdateBgCheckInfo(this, play);
+             EnHorse_CheckFloors(this, play);
++            EnHorse_CheckLakeExitFootprint(this, play, player);
+             if (thisx->world.pos.y < this->yFront && thisx->world.pos.y < this->yBack) {
+                 if (this->yBack < this->yFront) {
+                     thisx->world.pos.y = this->yBack;
