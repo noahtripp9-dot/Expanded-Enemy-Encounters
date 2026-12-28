@@ -39,6 +39,11 @@ constexpr int FieldEnemyTarget(int level) {
     return EngagementCount * ResidentsAtDifficulty(level);
 }
 
+constexpr bool RetryLiveRemoval(bool sceneLeaving, bool unloading, bool initialized, bool defeated,
+                                int health, int priorRemovals) {
+    return !sceneLeaving && !unloading && initialized && !defeated && health > 0 && priorRemovals < 4;
+}
+
 struct PursuitProgress {
     float bestDistance = -1.0f;
     int stalledFrames = 0;
@@ -139,6 +144,8 @@ struct FieldSite {
     const char* territory;
     int x, y, z, yaw;
     int variant;
+    int room = -1;
+    int footprint = 90;
 };
 
 constexpr FieldSite Residents[] = {
@@ -357,23 +364,191 @@ constexpr FieldSite LakeResidents[] = {
 };
 
 constexpr FieldSite TrailResidents[] = {
-    {"Mountain switchback", -1555, 1509, -2032, 0, 37},
-    {"Mountain switchback", -1256, 1573, -2400, 0, 42},
-    {"Mountain switchback", -1601, 1562, -2377, 0, 37},
-    {"Mountain switchback", -1900, 1429, -1710, 0, 16},
-    {"Mountain switchback", -1808, 1474, -1940, 0, 14},
-    {"Mountain switchback", -1371, 1462, -1664, 0, 3},
-    {"Mountain switchback", -1417, 1552, -2285, 0, 37},
-    {"Mountain switchback", -1624, 1459, -1756, 0, 42},
-    {"Mountain switchback", -1532, 1536, -2193, 0, 14},
-    {"Mountain switchback", -1670, 1477, -1894, 0, 37},
-    {"Mountain switchback", -1302, 1531, -2124, 0, 42},
-    {"Mountain switchback", -1348, 1496, -1894, 0, 54},
-    {"Mountain switchback", -1693, 1524, -2193, 0, 16},
-    {"Mountain switchback", -1509, 1486, -1871, 0, 3},
-    {"Mountain switchback", -1739, 1434, -1664, 0, 42},
-    {"Mountain switchback", -1785, 1453, -1802, 0, 15},
+    {"Trail lower ascent", -1972, 265, 1835, 0, 37, 0, 48},
+    {"Trail lower ascent", -1972, 285, 1666, 0, 42, 0, 48},
+    {"Trail lower ascent", -1972, 308, 1484, 0, 14, 0, 48},
+    {"Trail lower ascent", -1972, 330, 1302, 0, 16, 0, 48},
+    {"Trail lower ascent", -1972, 353, 1120, 0, 37, 0, 48},
+    {"Trail lower ascent", -1972, 376, 938, 0, 3, 0, 48},
+    {"Trail lower ascent", -1972, 398, 756, 0, 14, 0, 48},
+    {"Trail lower ascent", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail lower ascent", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail lower ascent", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail lower ascent", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail lower ascent", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail lower ascent", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail lower ascent", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail lower ascent", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail lower ascent", 0, 0, 0, 0, -1, 0, 48},
+
+    {"Trail Goron approach", -417, 1403, -878, 0, 37, 0, 48},
+    {"Trail Goron approach", -417, 1366, -1060, 0, 42, 0, 48},
+    {"Trail Goron approach", -417, 1386, -1242, 0, 14, 0, 48},
+    {"Trail Goron approach", -417, 1296, -1424, 0, 16, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
+    {"Trail Goron approach", 0, 0, 0, 0, -1, 0, 48},
 };
+
+constexpr FieldSite KokiriResidents[] = {
+    {"Kokiri grove approach", 3086, -69, -672, 0, 51, 1, 65},
+    {"Kokiri grove approach", 3489, -143, -347, 32767, 39, 1, 65},
+    {"Kokiri grove approach", 2683, -1, -464, 32767, 49, 1, 65},
+    {"Kokiri grove approach", 2813, -73, -1010, 0, 38, 1, 65},
+    {"Kokiri grove approach", 3489, -144, -750, 0, 51, 1, 65},
+    {"Kokiri grove approach", 3177, -143, -1010, 0, 47, 1, 65},
+    {"Kokiri grove approach", 3203, -47, -412, 32767, 46, 1, 65},
+    {"Kokiri grove approach", 2813, -5, -724, 0, 34, 1, 65},
+    {"Kokiri grove approach", 0, 0, 0, 0, -1, 1, 65},
+    {"Kokiri grove approach", 0, 0, 0, 0, -1, 1, 65},
+    {"Kokiri grove approach", 0, 0, 0, 0, -1, 1, 65},
+    {"Kokiri grove approach", 0, 0, 0, 0, -1, 1, 65},
+    {"Kokiri grove approach", 0, 0, 0, 0, -1, 1, 65},
+    {"Kokiri grove approach", 0, 0, 0, 0, -1, 1, 65},
+    {"Kokiri grove approach", 0, 0, 0, 0, -1, 1, 65},
+    {"Kokiri grove approach", 0, 0, 0, 0, -1, 1, 65},
+};
+
+constexpr FieldSite WoodsResidents[] = {
+    {"Woods water bend", 2030, -17, -682, 0, 46, 3, 42},
+    {"Woods water bend", 1900, -2, -955, 0, 39, 3, 42},
+    {"Woods water bend", 1900, -15, -786, 0, 51, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+    {"Woods water bend", 0, 0, 0, 0, -1, 3, 42},
+
+    {"Woods western glade", -1206, 0, -140, 0, 46, 9, 46},
+    {"Woods western glade", -920, 0, -348, 0, 39, 9, 46},
+    {"Woods western glade", -933, 20, 68, 32767, 51, 9, 46},
+    {"Woods western glade", -1349, 0, 120, 32767, 38, 9, 46},
+    {"Woods western glade", -1349, 0, -348, 0, 49, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+    {"Woods western glade", 0, 0, 0, 0, -1, 9, 46},
+};
+
+constexpr FieldSite FountainResidents[] = {
+    {"Fountain dry bank", 346, 37, 2124, 0, 37, 0, 48},
+    {"Fountain dry bank", 112, 49, 2358, 32767, 10, 0, 48},
+    {"Fountain dry bank", 73, 22, 2085, 0, 14, 0, 48},
+    {"Fountain dry bank", 424, 47, 2358, 32767, 25, 0, 48},
+    {"Fountain dry bank", 268, 46, 2280, 32767, 51, 0, 48},
+    {"Fountain dry bank", 138, 43, 2215, 32767, 26, 0, 48},
+    {"Fountain dry bank", 0, 0, 0, 0, -1, 0, 48},
+    {"Fountain dry bank", 0, 0, 0, 0, -1, 0, 48},
+    {"Fountain dry bank", 0, 0, 0, 0, -1, 0, 48},
+    {"Fountain dry bank", 0, 0, 0, 0, -1, 0, 48},
+    {"Fountain dry bank", 0, 0, 0, 0, -1, 0, 48},
+    {"Fountain dry bank", 0, 0, 0, 0, -1, 0, 48},
+    {"Fountain dry bank", 0, 0, 0, 0, -1, 0, 48},
+    {"Fountain dry bank", 0, 0, 0, 0, -1, 0, 48},
+    {"Fountain dry bank", 0, 0, 0, 0, -1, 0, 48},
+    {"Fountain dry bank", 0, 0, 0, 0, -1, 0, 48},
+};
+
+constexpr FieldSite CraterResidents[] = {
+    {"Crater basalt shelf", 634, 234, -534, 0, 14, 1, 54},
+    {"Crater basalt shelf", 140, 238, -690, 0, 16, 1, 54},
+    {"Crater basalt shelf", 1115, 217, -690, 0, 37, 1, 54},
+    {"Crater basalt shelf", 959, 241, -404, 32767, 54, 1, 54},
+    {"Crater basalt shelf", 335, 217, -443, 32767, 14, 1, 54},
+    {"Crater basalt shelf", 426, 241, -690, 0, 42, 1, 54},
+    {"Crater basalt shelf", 959, 246, -586, 0, 9, 1, 54},
+    {"Crater basalt shelf", 0, 0, 0, 0, -1, 1, 54},
+    {"Crater basalt shelf", 0, 0, 0, 0, -1, 1, 54},
+    {"Crater basalt shelf", 0, 0, 0, 0, -1, 1, 54},
+    {"Crater basalt shelf", 0, 0, 0, 0, -1, 1, 54},
+    {"Crater basalt shelf", 0, 0, 0, 0, -1, 1, 54},
+    {"Crater basalt shelf", 0, 0, 0, 0, -1, 1, 54},
+    {"Crater basalt shelf", 0, 0, 0, 0, -1, 1, 54},
+    {"Crater basalt shelf", 0, 0, 0, 0, -1, 1, 54},
+    {"Crater basalt shelf", 0, 0, 0, 0, -1, 1, 54},
+};
+
+constexpr FieldSite WastelandResidents[] = {
+    {"Wasteland western dunes", -2045, 79, -1144, 0, 51, 1, 90},
+    {"Wasteland western dunes", -2760, -3, -1560, 0, 25, 1, 90},
+    {"Wasteland western dunes", -1434, 51, -1508, 0, 14, 1, 90},
+    {"Wasteland western dunes", -2760, 1, -741, 32767, 42, 1, 90},
+    {"Wasteland western dunes", -2279, 39, -741, 32767, 51, 1, 90},
+    {"Wasteland western dunes", -1343, 80, -741, 32767, 16, 1, 90},
+    {"Wasteland western dunes", -1850, 69, -1560, 0, 9, 1, 90},
+    {"Wasteland western dunes", -2279, 41, -1560, 0, 39, 1, 90},
+    {"Wasteland western dunes", -1343, 41, -1248, 0, 14, 1, 90},
+    {"Wasteland western dunes", -2526, 13, -1417, 0, 51, 1, 90},
+    {"Wasteland western dunes", -2513, 16, -1144, 0, 25, 1, 90},
+    {"Wasteland western dunes", -1811, 97, -741, 32767, 16, 1, 90},
+    {"Wasteland western dunes", -1577, 84, -1105, 32767, 42, 1, 90},
+    {"Wasteland western dunes", -2760, 5, -1274, 0, 39, 1, 90},
+    {"Wasteland western dunes", -1798, 102, -1274, 0, 3, 1, 90},
+    {"Wasteland western dunes", -2279, 37, -1287, 0, 25, 1, 90},
+};
+
+constexpr FieldSite RuinsResidents[] = {
+    {"Ruined market flanks", -3, 0, -158, 0, 41, 0, 64},
+    {"Ruined market flanks", -380, 0, 375, 32767, 34, 0, 64},
+    {"Ruined market flanks", 374, 0, 349, 32767, 51, 0, 64},
+    {"Ruined market flanks", -380, 0, -405, 0, 25, 0, 64},
+    {"Ruined market flanks", 374, 0, -405, 0, 41, 0, 64},
+    {"Ruined market flanks", -3, 0, 245, 32767, 39, 0, 64},
+    {"Ruined market flanks", -367, 0, -15, 32767, 23, 0, 64},
+    {"Ruined market flanks", 361, 0, -28, 32767, 18, 0, 64},
+    {"Ruined market flanks", 0, 0, 0, 0, -1, 0, 64},
+    {"Ruined market flanks", 0, 0, 0, 0, -1, 0, 64},
+    {"Ruined market flanks", 0, 0, 0, 0, -1, 0, 64},
+    {"Ruined market flanks", 0, 0, 0, 0, -1, 0, 64},
+    {"Ruined market flanks", 0, 0, 0, 0, -1, 0, 64},
+    {"Ruined market flanks", 0, 0, 0, 0, -1, 0, 64},
+    {"Ruined market flanks", 0, 0, 0, 0, -1, 0, 64},
+    {"Ruined market flanks", 0, 0, 0, 0, -1, 0, 64},
+};
+
+constexpr FieldSite GraveResidents[] = {
+    {"Graveyard north bank", -93, 97, -51, 0, 51, 1, 48},
+    {"Graveyard north bank", 453, 180, -207, 0, 34, 1, 48},
+    {"Graveyard north bank", -535, 61, 92, 32767, 41, 1, 48},
+    {"Graveyard north bank", 245, 121, 92, 32767, 25, 1, 48},
+    {"Graveyard north bank", -444, 121, -207, 0, 23, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+    {"Graveyard north bank", 0, 0, 0, 0, -1, 1, 48},
+};
+
 
 constexpr FieldSite MeadowResidents[] = {
     {"Meadow upper flank", -3, 480, -2797, 0, 49},

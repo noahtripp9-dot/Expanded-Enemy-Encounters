@@ -28,6 +28,7 @@ extern "C" s32 EEE_Navigate_Test(Actor*, s32);
 extern "C" s32 EEE_Navigate_Zf(Actor*, s32);
 extern "C" s32 EEE_Navigate_GeldB(Actor*, s32);
 extern "C" s32 EEE_Navigate_Wf(Actor*, s32);
+extern "C" void EEE_FinishNavigate_Wf(Actor*, PlayState*);
 extern "C" int EEE_RandomizerVariantCount();
 extern "C" const char* EEE_GetRandomizerVariant(int index, s16* actorId, s16* params);
 extern "C" bool EEE_ResolveRandomizerVariant(s16 actorId, s16 params, s16 scene, s8 room, s16* height);
@@ -135,6 +136,7 @@ struct FieldMember {
     int cooldown = 0;
     int pursuitMemory = 0;
     int scene = SCENE_HYRULE_FIELD;
+    int room = 0;
     int savedHealth = -1;
     s16 savedYaw = 0;
     bool alerted = false;
@@ -144,6 +146,11 @@ struct FieldMember {
     int engagement = -1;
     int admissionOrder = 0;
     bool unloading = false;
+    bool returnSpawn = false;
+    bool resumeChase = false;
+    int unexpectedRemovals = 0;
+    int strandedFrames = 0;
+    unsigned int nextRecovery = 0;
     int navigationSide = 1;
     int navigationTime = 0;
     EEE::PursuitProgress progress{};
@@ -176,6 +183,7 @@ struct FieldVisit {
     unsigned int bridgeProbeFrame = 0;
     bool bridgeTraversable = false;
     unsigned int nextAdaptiveProbe = 0;
+    unsigned int nextTerrainRecovery = 0;
     FieldMember members[EEE::MaxFieldResidents + EEE::MaxFieldBosses]{};
 };
 
@@ -265,9 +273,16 @@ constexpr ResidentRegion ResidentRegions[] = {
     {SCENE_ZORAS_RIVER, 0, "Zora's River", "ZorasRiver", EEE::RiverResidents, 2, false, 10000.0f},
     {SCENE_GERUDO_VALLEY, 0, "Gerudo Valley", "GerudoValley", EEE::ValleyResidents, 2, false, 8500.0f},
     {SCENE_LAKE_HYLIA, 0, "Lake Hylia", "LakeHylia", EEE::LakeResidents, 2, false, 4600.0f},
-    {SCENE_DEATH_MOUNTAIN_TRAIL, 0, "Death Mountain Trail", "DeathMountainTrail", EEE::TrailResidents, 1, false, 4600.0f},
+    {SCENE_DEATH_MOUNTAIN_TRAIL, 0, "Death Mountain Trail", "DeathMountainTrail", EEE::TrailResidents, 2, false, 4600.0f, true},
     {SCENE_SACRED_FOREST_MEADOW, 0, "Sacred Forest Meadow", "SacredForestMeadow", EEE::MeadowResidents, 1, false, 3400.0f, true},
     {SCENE_DESERT_COLOSSUS, 0, "Desert Colossus", "DesertColossus", EEE::ColossusResidents, 2, false, 4600.0f},
+    {SCENE_KOKIRI_FOREST, -1, "Kokiri Forest", "KokiriForest", EEE::KokiriResidents, 1, false, 3200.0f, true},
+    {SCENE_LOST_WOODS, -1, "Lost Woods", "LostWoods", EEE::WoodsResidents, 2, false, 2600.0f, true},
+    {SCENE_ZORAS_FOUNTAIN, 0, "Zora's Fountain", "ZorasFountain", EEE::FountainResidents, 1, false, 3300.0f, true},
+    {SCENE_DEATH_MOUNTAIN_CRATER, -1, "Death Mountain Crater", "DeathMountainCrater", EEE::CraterResidents, 1, false, 2800.0f, true},
+    {SCENE_HAUNTED_WASTELAND, -1, "Haunted Wasteland", "HauntedWasteland", EEE::WastelandResidents, 1, false, 4000.0f},
+    {SCENE_MARKET_RUINS, 0, "Ruined Castle Town", "MarketRuins", EEE::RuinsResidents, 1, false, 2300.0f, true},
+    {SCENE_GRAVEYARD, -1, "Graveyard", "Graveyard", EEE::GraveResidents, 1, false, 2400.0f, true},
 };
 
 const ResidentRegion* RegionForScene(int scene) {
@@ -282,8 +297,26 @@ bool InRegionPreset(const ResidentRegion& region, int variant) {
     return std::any_of(region.sites, end, [&](const EEE::FieldSite& site) { return site.variant == variant; });
 }
 
+int SiteRoom(const ResidentRegion& region, const EEE::FieldSite& site) {
+    return site.room < 0 ? region.room : site.room;
+}
+
+bool RegionAllowsRoom(const ResidentRegion& region, int room) {
+    const auto* end = region.sites + region.groups * EEE::ResidentsPerEngagement;
+    return std::any_of(region.sites, end, [&](const EEE::FieldSite& site) {
+        return site.variant >= 0 && SiteRoom(region, site) == room;
+    });
+}
+
 int RegionResidentTarget(const ResidentRegion& region, int level) {
-    return region.groups * EEE::ResidentsAtDifficulty(level, region.compact);
+    int count = 0;
+    for (int group = 0; group < region.groups; ++group) {
+        for (int rank = 0; rank < EEE::ResidentsAtDifficulty(level, region.compact); ++rank) {
+            const int slot = group * EEE::ResidentsPerEngagement + EEE::ResidentSlot(rank, region.compact);
+            count += region.sites[slot].variant >= 0;
+        }
+    }
+    return count;
 }
 
 std::string FieldRosterSetting(int index) {
@@ -583,11 +616,12 @@ float DistanceXZSquared(const Vec3f& first, const Vec3f& second) {
     return dx * dx + dz * dz;
 }
 
-bool BossSiteClear(PlayState* play, Vec3f& pos) {
+bool BossSiteClear(PlayState* play, Vec3f& pos, int width = 90) {
     if (!GroundAt(play, pos.x, pos.z, pos.y, pos.y)) {
         return false;
     }
-    constexpr float footprint[][2] = {{90, 0}, {-90, 0}, {0, 90}, {0, -90}};
+    const float clearance = static_cast<float>(width);
+    const float footprint[][2] = {{clearance, 0}, {-clearance, 0}, {0, clearance}, {0, -clearance}};
     for (const auto& offset : footprint) {
         float y;
         if (!GroundAt(play, pos.x + offset[0], pos.z + offset[1], pos.y, y) ||
@@ -597,8 +631,9 @@ bool BossSiteClear(PlayState* play, Vec3f& pos) {
     }
     Vec3f torso{pos.x, pos.y + 90.0f, pos.z};
     Vec3f upper{pos.x, pos.y + 155.0f, pos.z};
-    if (BgCheck_SphVsFirstPoly(&play->colCtx, &torso, 60.0f) ||
-        BgCheck_SphVsFirstPoly(&play->colCtx, &upper, 60.0f)) {
+    const float body = std::min(60.0f, clearance * 0.78f);
+    if (BgCheck_SphVsFirstPoly(&play->colCtx, &torso, body) ||
+        BgCheck_SphVsFirstPoly(&play->colCtx, &upper, body)) {
         return false;
     }
     for (Actor* enemy = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; enemy; enemy = enemy->next) {
@@ -648,7 +683,6 @@ void TrackExtra(PlayState* play, Actor* extra, const EnemyVariant& variant) {
 void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode) {
     fieldVisit.prepared = true;
     fieldVisit.configuration = Configuration(region);
-    const int room = region.room;
     visitScene = play->sceneNum;
     fieldVisit.difficulty = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5));
     if (EEE_RandomizerVariantCount() != ARRAY_COUNT(EEE::Catalog)) {
@@ -662,15 +696,16 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
             SPDLOG_ERROR("[EEE field] Catalog mismatch at {}", i);
             return;
         }
-        if (mode == Mode::CustomPresets && RegionRosterSelected(region, i)) {
-            s16 height;
-            if (EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum, room, &height)) {
-                pool.push_back(i);
-            } else {
-                SPDLOG_WARN("[EEE field] {} incompatible with this area", variant.name);
-            }
-        }
+        if (mode == Mode::CustomPresets && RegionRosterSelected(region, i)) pool.push_back(i);
     }
+    const auto fitsPost = [&](const EEE::FieldSite& site, const EnemyVariant& variant, s16& height) {
+        const bool broad = variant.actor == ACTOR_EN_PEEHAT || variant.actor == ACTOR_EN_IK ||
+            (variant.actor == ACTOR_EN_MB && variant.params == 0) || variant.actor == ACTOR_EN_DODONGO ||
+            variant.actor == ACTOR_EN_FLOORMAS || variant.actor == ACTOR_EN_TP || variant.actor == ACTOR_EN_ST;
+        return !(site.footprint < 65 && broad) &&
+            EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum,
+                                         SiteRoom(region, site), &height);
+    };
     const auto plan = [&](int slot, const EEE::FieldSite& site, int variantIndex, bool commander) {
         auto& member = fieldVisit.members[slot];
         member.variant = CatalogVariant(variantIndex);
@@ -684,8 +719,8 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
             }
         }
         member.scene = region.scene;
-        if (!EEE_ResolveRandomizerVariant(member.variant.actor, member.variant.catalogParams, play->sceneNum,
-                                          room, &member.height)) {
+        member.room = SiteRoom(region, site);
+        if (!fitsPost(site, member.variant, member.height)) {
             SPDLOG_WARN("[EEE field] Skipping incompatible {}", member.variant.name);
             return;
         }
@@ -707,7 +742,10 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
             int selected = custom ? -1 : site.variant;
             for (size_t i = 0; custom && i < pool.size(); ++i) {
                 const int variant = pool[(group + i) % pool.size()];
-                if ((fighters >= fighterAllowance && EEE::IsFighter(variant)) ||
+                const EnemyVariant candidate = CatalogVariant(variant);
+                s16 height;
+                if (!fitsPost(site, candidate, height) ||
+                    (fighters >= fighterAllowance && EEE::IsFighter(variant)) ||
                     (EEE::UniqueVariant(variant) && std::any_of(std::begin(fieldVisit.members),
                         std::end(fieldVisit.members), [&](const FieldMember& member) {
                             return member.site && member.variantIndex == variant;
@@ -731,7 +769,7 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
         plan(slot, site, BossChoice(configured) ? configured : site.variant, true);
         fieldVisit.bossCount += fieldVisit.members[slot].site != nullptr;
     }
-    SPDLOG_INFO("[EEE field] Prototype 17 {} level {}: {} of {} residents planned, {} bosses, custom={}",
+    SPDLOG_INFO("[EEE field] Prototype 18 {} level {}: {} of {} residents planned, {} bosses, custom={}",
                 region.name, fieldVisit.difficulty, fieldVisit.count, RegionResidentTarget(region, fieldVisit.difficulty),
                 fieldVisit.bossCount, custom);
 }
@@ -777,10 +815,8 @@ bool FieldCapacity(PlayState* play, const FieldMember& member, const Vec3f& orig
            play->colChkCtx.colOCCount < 45;
 }
 
-bool ResidentSiteClear(PlayState* play, FieldMember& member, Vec3f& pos) {
-    if (!BossSiteClear(play, pos)) {
-        return false;
-    }
+bool ResidentSiteClear(PlayState* play, FieldMember& member, Vec3f& pos, int width = 0) {
+    if (!BossSiteClear(play, pos, width > 0 ? width : member.site->footprint)) return false;
     const auto& variant = member.variant;
     const bool heavy = (variant.actor == ACTOR_EN_MB && variant.params == 0) ||
                        (variant.actor == ACTOR_EN_PEEHAT && variant.params == -1);
@@ -822,6 +858,40 @@ bool ResidentSiteClear(PlayState* play, FieldMember& member, Vec3f& pos) {
     return true;
 }
 
+int ResidentSlotId(const FieldMember& member) {
+    return static_cast<int>(&member - fieldVisit.members);
+}
+
+Vec3f ResidentPost(const FieldMember& member) {
+    return {static_cast<float>(member.site->x), static_cast<float>(member.site->y), static_cast<float>(member.site->z)};
+}
+
+bool ClearSegment(PlayState* play, Vec3f from, Vec3f to);
+
+bool FindSpawnPoint(PlayState* play, FieldMember& member, Vec3f& pos) {
+    if (ResidentSiteClear(play, member, pos)) return true;
+    if (!member.returnSpawn || member.attempts < 2) return false;
+    const Vec3f reference = member.assigned;
+    constexpr float offsets[][2] = {{205,0}, {0,205}, {-205,0}, {0,-205}, {145,145}, {-145,145}, {-145,-145}, {145,-145}};
+    const s16 actor = member.variant.actor;
+    const bool riverFootprint = member.scene == SCENE_ZORAS_RIVER &&
+        (actor == ACTOR_EN_TEST || actor == ACTOR_EN_ZF || actor == ACTOR_EN_WF || actor == ACTOR_EN_TITE ||
+         actor == ACTOR_EN_CROW || actor == ACTOR_EN_FIREFLY);
+    const int width = riverFootprint ? 60 : member.site->footprint;
+    const Vec3f& player = GET_PLAYER(play)->actor.world.pos;
+    for (const auto& offset : offsets) {
+        Vec3f alternate{reference.x + offset[0], reference.y, reference.z + offset[1]};
+        if (DistanceXZSquared(player, alternate) < 320.0f * 320.0f ||
+            !ResidentSiteClear(play, member, alternate, width)) continue;
+        const Vec3f a{reference.x, reference.y + 45.0f, reference.z};
+        const Vec3f b{alternate.x, alternate.y - member.height + 45.0f, alternate.z};
+        if (!ClearSegment(play, a, b)) continue;
+        pos = alternate;
+        return true;
+    }
+    return false;
+}
+
 void CheckResident(FieldMember& member, PlayState* play) {
     Actor* actor = member.actor;
     if (actor == nullptr || actor->init != nullptr || member.retired) {
@@ -855,6 +925,13 @@ void CheckResident(FieldMember& member, PlayState* play) {
         member.initialHome = actor->home.pos;
         member.hasHome = true;
         if (member.savedHealth >= 0) actor->world.rot.y = actor->shape.rot.y = member.savedYaw;
+        if (member.returnSpawn) {
+            SPDLOG_INFO("[EEE recovery] scene={} room={} slot={} resumed at {} hp={}", member.scene, member.room,
+                        ResidentSlotId(member), member.site->territory, member.savedHealth);
+            member.alerted = member.resumeChase;
+            member.resumeChase = false;
+            member.returnSpawn = false;
+        }
         TrackExtra(play, actor, member.variant);
         SPDLOG_INFO("[EEE field] {} {} initialized at {} ({}, {}, {})",
                     member.commander ? "Commander" : "Resident", member.variant.name,
@@ -866,12 +943,10 @@ void CheckResident(FieldMember& member, PlayState* play) {
     }
 }
 
-bool ClearSegment(PlayState* play, Vec3f from, Vec3f to);
-
 void UpdateField(PlayState* play, const ResidentRegion& region, Mode mode) {
     Player* player = GET_PLAYER(play);
     if (player == nullptr || play->csCtx.state != CS_STATE_IDLE ||
-        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, region.room)) {
+        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, play->roomCtx.curRoom.num)) {
         return;
     }
     if (!fieldVisit.prepared) {
@@ -882,7 +957,8 @@ void UpdateField(PlayState* play, const ResidentRegion& region, Mode mode) {
     FieldMember* candidates[EEE::MaxFieldResidents + EEE::MaxFieldBosses]{};
     int count = 0;
     for (auto& member : fieldVisit.members) {
-        if (member.site == nullptr || member.scene != play->sceneNum || member.retired || member.defeated) {
+        if (member.site == nullptr || member.scene != play->sceneNum || member.room != play->roomCtx.curRoom.num ||
+            member.retired || member.defeated) {
             continue;
         }
         if (member.actor != nullptr) {
@@ -908,10 +984,15 @@ void UpdateField(PlayState* play, const ResidentRegion& region, Mode mode) {
             --member.cooldown;
             continue;
         }
+        if (member.resumeChase && DistanceXZSquared(origin, member.assigned) > 1700.0f * 1700.0f) {
+            member.assigned = ResidentPost(member);
+            member.resumeChase = false;
+        }
         const float radius = mounted ? 3600.0f : 3000.0f;
         const float dist = DistanceXZSquared(origin, member.assigned);
         if (dist > radius * radius || dist < 320.0f * 320.0f) continue;
-        if (fieldVisit.frames > 8 && dist < 900.0f * 900.0f) {
+        if ((member.site->footprint < 65 || member.resumeChase) && std::fabs(origin.y - member.assigned.y) > 290.0f) continue;
+        if (!member.returnSpawn && fieldVisit.frames > 8 && dist < 900.0f * 900.0f) {
             Vec3f target = member.assigned;
             target.y += 40.0f;
             if (ClearSegment(play, player->actor.focus.pos, target)) continue;
@@ -952,17 +1033,19 @@ void UpdateField(PlayState* play, const ResidentRegion& region, Mode mode) {
         member.cooldown = member.attempts > 8 ? 75 : 15;
         const auto& variant = member.variant;
         Vec3f pos = member.assigned;
-        if (!ResidentSiteClear(play, member, pos)) {
-            if (member.attempts == 8) SPDLOG_WARN("[EEE field] Unsafe site for {} at {}", variant.name, member.site->territory);
+        if (!FindSpawnPoint(play, member, pos)) {
+            if (member.attempts == 8) SPDLOG_WARN("[EEE field] Unsafe site for {} at {} slot={} room={}",
+                                                  variant.name, member.site->territory, ResidentSlotId(member), member.room);
             continue;
         }
+        const Vec3f assigned = member.assigned;
         member.assigned = pos;
         pendingResident = &member;
         Actor* extra = Actor_Spawn(&play->actorCtx, play, variant.actor, pos.x, pos.y, pos.z, 0,
                                    static_cast<s16>(member.site->yaw), 0, variant.params);
         pendingResident = nullptr;
         if (extra == nullptr) {
-            member.assigned = {static_cast<float>(member.site->x), static_cast<float>(member.site->y), static_cast<float>(member.site->z)};
+            member.assigned = assigned;
             SPDLOG_WARN("[EEE field] Allocation failed for {} at {}", variant.name, member.site->territory);
             continue;
         }
@@ -977,50 +1060,41 @@ void EnterScene(int scene) {
     visitScene = scene;
 }
 
-void ReleaseResidentToPost(FieldMember& member, Vec3f post, int cooldown) {
+void KillResidentChildren(FieldMember& member) {
     for (const auto& child : childOwners) {
         if (child.second == &member && child.first->update) Actor_Kill(child.first);
     }
+}
+
+void ReleaseResidentToPost(FieldMember& member, Vec3f destination, int cooldown, bool resumeChase = false) {
+    KillResidentChildren(member);
     member.unloading = true;
+    member.returnSpawn = true;
+    member.resumeChase = resumeChase;
     member.alerted = false;
     member.returning = false;
     member.pursuitMemory = 0;
     member.vaultFrame = 0;
     member.progress = {};
     member.submergedFrames = 0;
+    member.strandedFrames = 0;
     member.attempts = 0;
     member.cooldown = cooldown;
-    member.assigned = post;
+    member.assigned = destination;
     member.savedYaw = static_cast<s16>(member.site->yaw);
     Actor_Kill(member.actor);
 }
 
-bool RiverSubmerged(PlayState* play, const FieldMember& member, float& surface) {
-    if (member.scene != SCENE_ZORAS_RIVER || !Walking(member.actor->id, member.variant.params) ||
+bool ResidentSubmerged(PlayState* play, const FieldMember& member, float& surface) {
+    if (!Walking(member.actor->id, member.variant.params) ||
         member.actor->id == ACTOR_EN_TITE) return false;
     const Vec3f& pos = member.actor->world.pos;
     WaterBox* water = nullptr;
     return WaterBox_GetSurface1(play, &play->colCtx, pos.x, pos.z, &surface, &water) && pos.y < surface - 15.0f;
 }
 
-bool PilotTerrainRecovery(PlayState* play, const FieldMember& member, const Player& player) {
-    const Actor* actor = member.actor;
-    if (member.commander || member.vaultFrame || player.focusActor == actor ||
-        (player.stateFlags1 & PLAYER_STATE1_ON_HORSE)) return false;
-    const Vec3f& pos = actor->world.pos;
-    const Vec3f& target = player.actor.world.pos;
-    if (member.scene == SCENE_GERUDO_VALLEY) {
-        if (pos.y > -700.0f || target.y < -350.0f) return false;
-    } else if (member.scene == SCENE_ZORAS_RIVER) {
-        if (member.submergedFrames < 100 || pos.y > target.y - 65.0f) return false;
-    } else {
-        return false;
-    }
-
-    // A submerged or canyon-stranded survivor can return after it leaves sight.
-    return !actor->isDrawn || (actor->xzDistToPlayer > 500.0f &&
-        !ClearSegment(play, player.actor.focus.pos, actor->focus.pos));
-}
+bool TryTerrainRecovery(PlayState* play, const ResidentRegion& region, FieldMember& member, Player& player,
+                        bool submerged);
 
 void PursuitFrame(PlayState* play, const ResidentRegion& region) {
     Player* player = GET_PLAYER(play);
@@ -1033,27 +1107,28 @@ void PursuitFrame(PlayState* play, const ResidentRegion& region) {
     for (auto& member : fieldVisit.members) {
         Actor* actor = member.actor;
         if (!actor || !member.spawned || member.unloading || member.defeated || member.savedHealth <= 0 || !actor->update) continue;
-        const Vec3f post{static_cast<float>(member.site->x), static_cast<float>(member.site->y),
-                         static_cast<float>(member.site->z)};
+        const Vec3f post = ResidentPost(member);
+        if (member.room != play->roomCtx.curRoom.num) {
+            ReleaseResidentToPost(member, post, 24);
+            continue;
+        }
         float waterSurface;
-        if (RiverSubmerged(play, member, waterSurface)) {
+        const bool submerged = ResidentSubmerged(play, member, waterSurface);
+        if (submerged) {
             if (member.submergedFrames < 120) ++member.submergedFrames;
         } else {
             member.submergedFrames = 0;
         }
-        if (play->csCtx.state == CS_STATE_IDLE && PilotTerrainRecovery(play, member, *player)) {
-            SPDLOG_INFO("[EEE traversal] {} stranded; returning to {} with {} health",
-                        member.variant.name, member.site->territory, member.savedHealth);
-            ReleaseResidentToPost(member, post, 60);
-            continue;
-        }
         const float leash = member.commander ? 3800.0f : region.chaseLimit;
         const float playerFromPost = DistanceXZSquared(post, player->actor.world.pos);
+        if (play->csCtx.state == CS_STATE_IDLE && playerFromPost <= leash * leash &&
+            TryTerrainRecovery(play, region, member, *player, submerged)) continue;
         if (member.alerted && (playerFromPost > leash * leash ||
-            DistanceXZSquared(post, actor->world.pos) > leash * leash)) {
+            (member.strandedFrames == 0 && DistanceXZSquared(post, actor->world.pos) > leash * leash))) {
             member.returning = true;
             member.alerted = false;
             member.pursuitMemory = 0;
+            if (member.vaultFrame && actor->id == ACTOR_EN_WF) EEE_FinishNavigate_Wf(actor, play);
             member.vaultFrame = 0;
             actor->home.pos = member.initialHome;
         }
@@ -1061,8 +1136,8 @@ void PursuitFrame(PlayState* play, const ResidentRegion& region) {
         const bool away = playerFromPost > 4500.0f * 4500.0f && actor->xzDistToPlayer > 1600.0f;
         if (member.alerted || actor->isDrawn || player->focusActor == actor || !away) continue;
         // Release the whole assembly after it is out of view. The slot retains its variant and health.
-        SPDLOG_INFO("[EEE home] {} released to post at {} with {} health", member.variant.name,
-                    member.site->territory, member.savedHealth);
+        SPDLOG_INFO("[EEE home] {} released to post at {} slot={} room={} hp={}", member.variant.name,
+                    member.site->territory, ResidentSlotId(member), member.room, member.savedHealth);
         ReleaseResidentToPost(member, post, member.cooldown);
     }
 }
@@ -1090,7 +1165,7 @@ void PreparePursuer(Actor* actor, PlayState* play) {
     auto* member = FindResident(actor);
     if (member == nullptr || member->actor != actor || member->defeated || actor->init != nullptr ||
         actor->colChkInfo.health == 0) return;
-    if (member->returning) return;
+    if (member->returning || member->room != play->roomCtx.curRoom.num) return;
     if (!member->alerted && Mobile(*member)) {
         Vec3f eye = actor->world.pos;
         Vec3f target = GET_PLAYER(play)->actor.world.pos;
@@ -1280,6 +1355,98 @@ bool PlayerCombatFloor(PlayState* play, Vec3f& floor) {
     return TraversalFloor(play, floor, floor.y, floor.y, 28.0f);
 }
 
+bool RecoveryFloor(PlayState* play, Vec3f& point) {
+    CollisionPoly poly{};
+    s32 bgId;
+    Vec3f ray{point.x, point.y + 53.0f, point.z};
+    const float floor = BgCheck_AnyRaycastFloor2(&play->colCtx, &poly, &bgId, &ray);
+    if (!TraversalFloor(play, point, point.y, point.y, 32.0f) || std::fabs(floor - point.y) > 2.0f ||
+        bgId != BGCHECK_SCENE || SurfaceType_GetSceneExitIndex(&play->colCtx, &poly, bgId) != 0) return false;
+    return true;
+}
+
+bool TryTerrainRecovery(PlayState* play, const ResidentRegion& region, FieldMember& member, Player& player,
+                        bool submerged) {
+    Actor* actor = member.actor;
+    const Vec3f post = ResidentPost(member);
+    const float heightLost = post.y - actor->world.pos.y;
+    const bool belowFight = player.actor.floorHeight - actor->world.pos.y > 215.0f;
+    const bool stuck = submerged || (belowFight && (heightLost > 145.0f || member.progress.stalledFrames >= 52));
+    if (!member.alerted || member.commander || !Walking(actor->id, member.variant.params) || !stuck) {
+        member.strandedFrames = 0;
+        return false;
+    }
+    if (member.strandedFrames < 60) ++member.strandedFrames;
+    const unsigned int frame = play->gameplayFrames;
+    if (member.strandedFrames < 60 || member.vaultFrame || actor->colorFilterTimer || member.returning ||
+        frame < member.nextRecovery || frame < fieldVisit.nextTerrainRecovery ||
+        (player.stateFlags1 & PLAYER_STATE1_ON_HORSE) || !(player.actor.bgCheckFlags & 1)) return false;
+    member.nextRecovery = frame + 32;
+    fieldVisit.nextTerrainRecovery = frame + 8;
+
+    Vec3f playerFloor;
+    if (!PlayerCombatFloor(play, playerFloor) || !RecoveryFloor(play, playerFloor)) return false;
+    constexpr s16 directions[] = {0x4000, -0x4000, -0x6000, 0x6000, -0x8000, 0x2800, -0x2800};
+    constexpr float distances[] = {485.0f, 665.0f};
+    for (float distance : distances) {
+        for (s16 offset : directions) {
+            const s16 yaw = player.actor.shape.rot.y + offset;
+            Vec3f land{playerFloor.x + distance * Math_SinS(yaw), playerFloor.y,
+                       playerFloor.z + distance * Math_CosS(yaw)};
+            if (DistanceXZSquared(post, land) > region.chaseLimit * region.chaseLimit ||
+                !RecoveryFloor(play, land)) continue;
+            if (member.scene == SCENE_GERUDO_VALLEY && land.x > -400.0f && land.x < 485.0f) continue;
+
+            // Keep the landing on Link's connected floor and off exit polygons.
+            Vec3f previous = playerFloor;
+            bool connected = true;
+            for (int step = 1; step <= 8; ++step) {
+                const float t = step / 8.0f;
+                Vec3f sample{playerFloor.x + (land.x - playerFloor.x) * t, previous.y,
+                             playerFloor.z + (land.z - playerFloor.z) * t};
+                if (!RecoveryFloor(play, sample) ||
+                    !ClearSegment(play, {previous.x, previous.y + 42.0f, previous.z},
+                                       {sample.x, sample.y + 42.0f, sample.z})) {
+                    connected = false;
+                    break;
+                }
+                previous = sample;
+            }
+            if (!connected || player.focusActor == actor) continue;
+
+            Vec3f safe = land;
+            if (!ResidentSiteClear(play, member, safe)) continue;
+            if (NavigationAnimation(actor, false)) {
+                actor->world.pos = safe;
+                actor->prevPos = safe;
+                actor->velocity = {};
+                actor->colChkInfo.displacement = {};
+                actor->floorHeight = safe.y;
+                actor->home.pos = safe;
+                member.assigned = safe;
+                member.submergedFrames = 0;
+                member.strandedFrames = 0;
+                member.progress = {};
+                member.vaultCooldown = 55;
+                if (actor->id == ACTOR_EN_WF) EEE_FinishNavigate_Wf(actor, play);
+            } else {
+                ReleaseResidentToPost(member, land, 16, true);
+            }
+            SPDLOG_INFO("[EEE recovery] scene={} room={} slot={} relocated {} on the combat floor hp={}",
+                        member.scene, member.room, ResidentSlotId(member), member.variant.name, member.savedHealth);
+            return true;
+        }
+    }
+    if (!actor->isDrawn && player.focusActor != actor && (submerged || heightLost > 420.0f) &&
+        actor->xzDistToPlayer > 900.0f) {
+        SPDLOG_INFO("[EEE recovery] scene={} room={} slot={} no safe combat floor; queued at post",
+                    member.scene, member.room, ResidentSlotId(member));
+        ReleaseResidentToPost(member, post, 55);
+        return true;
+    }
+    return false;
+}
+
 bool TryAdaptiveJump(PlayState* play, Actor* actor, FieldMember& member, Vec3f target, bool waterEscape) {
     const Vec3f start = actor->world.pos;
     const unsigned int frame = play->gameplayFrames;
@@ -1324,20 +1491,21 @@ bool TryAdaptiveJump(PlayState* play, Actor* actor, FieldMember& member, Vec3f t
 s32 MovePursuer(Actor* actor) {
     PlayState* play = gPlayState;
     auto* member = FindResident(actor);
-    if (!play || !member || member->actor != actor) return false;
+    if (!play || !member || member->actor != actor || member->room != play->roomCtx.curRoom.num) return false;
     const Player* player = GET_PLAYER(play);
     if ((!member->alerted && !member->returning) || member->defeated || actor->colChkInfo.health == 0 ||
         actor->colorFilterTimer != 0 || actor->init != nullptr || play->transitionTrigger != TRANS_TRIGGER_OFF ||
         play->transitionMode != TRANS_MODE_OFF || play->csCtx.state != CS_STATE_IDLE || !player ||
         (player->stateFlags1 & PLAYER_STATE1_DEAD)) {
         if (member->vaultFrame > 0) {
+            if (actor->id == ACTOR_EN_WF) EEE_FinishNavigate_Wf(actor, play);
             member->vaultFrame = 0;
             member->vaultCooldown = 50;
         }
         return false;
     }
     if (member->vaultFrame > 0) {
-        if (member->vaultDuration == 18 && !NavigationAnimation(actor, false)) {
+        if ((member->vaultDuration == 18 || actor->id == ACTOR_EN_WF) && !NavigationAnimation(actor, false)) {
             member->vaultFrame = 0;
             return false;
         }
@@ -1349,6 +1517,7 @@ s32 MovePursuer(Actor* actor) {
             (member->vaultDuration != 18 && !ArcSegmentClear(play, actor->world.pos, next))) {
             member->vaultFrame = 0;
             member->vaultCooldown = 50;
+            if (actor->id == ACTOR_EN_WF) EEE_FinishNavigate_Wf(actor, play);
             return false;
         }
         actor->world.pos = next;
@@ -1357,12 +1526,13 @@ s32 MovePursuer(Actor* actor) {
             member->vaultFrame = 0;
             member->vaultCooldown = member->vaultDuration == 18 ? 35 : 55;
             actor->world.pos = member->vaultEnd;
+            if (actor->id == ACTOR_EN_WF) EEE_FinishNavigate_Wf(actor, play);
         }
         return true;
     }
     if (!NavigationAnimation(actor, false)) return false;
     float riverSurface;
-    const bool wet = RiverSubmerged(play, *member, riverSurface);
+    const bool wet = ResidentSubmerged(play, *member, riverSurface);
     const Vec3f playerPosition = player->actor.world.pos;
     if (wet && riverSurface - actor->world.pos.y < 100.0f && member->submergedFrames >= 12 &&
         !member->returning && TryAdaptiveJump(play, actor, *member, playerPosition, true)) return true;
@@ -1699,7 +1869,7 @@ void Update() {
     const int room = play->roomCtx.curRoom.num;
     const Mode mode = ConfiguredMode();
     if (region) {
-        if (room == region->room && mode != Mode::Disabled && StandardEncounterAllowed(play)) {
+        if (RegionAllowsRoom(*region, room) && mode != Mode::Disabled && StandardEncounterAllowed(play)) {
             UpdateField(play, *region, mode);
         }
         return;
@@ -1973,9 +2143,10 @@ void RegisterHooks() {
             }
         }
         for (auto& member : fieldVisit.members) {
-            if (member.actor != nullptr && member.actor == defeated) {
+            if (member.actor != nullptr && member.actor == defeated && !member.unloading) {
                 member.defeated = true;
-                SPDLOG_INFO("[EEE field] {} defeated at {}", member.variant.name, member.site->territory);
+                SPDLOG_INFO("[EEE field] {} defeated at {} slot={} room={}", member.variant.name,
+                            member.site->territory, ResidentSlotId(member), member.room);
             }
         }
         for (auto* stalfos : dungeonStalfos) {
@@ -2008,13 +2179,32 @@ void RegisterHooks() {
             if (member.actor != nullptr && member.actor == destroyed) {
                 SPDLOG_INFO("[EEE field] {} removed at {} initialized={} drew={} defeated={}",
                             member.variant.name, member.site->territory, member.spawned, member.drawn, member.defeated);
+                const int health = member.actor->colChkInfo.health;
+                const bool liveRemoval = EEE::RetryLiveRemoval(sceneLeaving, member.unloading, member.spawned,
+                    member.defeated || member.retired, health, member.unexpectedRemovals);
                 member.actor = nullptr;
-                member.retired = member.defeated || (!sceneLeaving && !member.unloading);
-                if (member.unloading) {
-                    member.spawned = false;
-                    member.unloading = false;
-                    member.retired = false;
+                if (liveRemoval) {
+                    KillResidentChildren(member);
+                    ++member.unexpectedRemovals;
+                    member.savedHealth = health;
+                    member.assigned = ResidentPost(member);
+                    member.savedYaw = static_cast<s16>(member.site->yaw);
+                    member.cooldown = 36;
+                    member.attempts = 0;
+                    member.returnSpawn = true;
+                    member.resumeChase = false;
+                    member.alerted = false;
+                    member.returning = false;
+                    member.vaultFrame = 0;
+                    member.progress = {};
+                    member.submergedFrames = 0;
+                    member.strandedFrames = 0;
+                    SPDLOG_INFO("[EEE recovery] scene={} room={} slot={} live removal queued hp={}",
+                                member.scene, member.room, ResidentSlotId(member), health);
                 }
+                member.retired = member.defeated || (!sceneLeaving && !member.unloading && !liveRemoval);
+                member.spawned = false;
+                member.unloading = false;
             }
         }
         childOwners.erase(static_cast<Actor*>(destroyed));
@@ -2191,7 +2381,8 @@ extern "C" s32 EEE_IsFieldResident(Actor* actor) {
 extern "C" s32 EEE_WolfosCanEmerge(Actor* actor, PlayState* play) {
     const auto* member = FindResident(actor);
     const Player* player = GET_PLAYER(play);
-    if (!member || member->actor != actor || member->defeated || member->returning || !player ||
+    if (!member || member->actor != actor || member->room != play->roomCtx.curRoom.num ||
+        member->defeated || member->returning || !player ||
         (player->stateFlags1 & PLAYER_STATE1_DEAD) || play->csCtx.state != CS_STATE_IDLE ||
         play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF ||
         actor->xzDistToPlayer > 950.0f) return false;

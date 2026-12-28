@@ -31,6 +31,8 @@ void TestResidents(const EEE::FieldSite (&sites)[N], bool compact = false) {
     for (size_t group = 0; group < N; group += EEE::ResidentsPerEngagement) {
         bool seen[EEE::ResidentsPerEngagement]{};
         int count = 0;
+        int available = 0;
+        for (int index = 0; index < EEE::ResidentsPerEngagement; ++index) available += sites[group + index].variant >= 0;
         int spawned = 0;
         for (int level = 1; level <= EEE::MaxDifficulty; ++level) {
             assert(EEE::ResidentsAtDifficulty(level, compact) == (compact ? level : totals[level - 1]));
@@ -39,11 +41,17 @@ void TestResidents(const EEE::FieldSite (&sites)[N], bool compact = false) {
                 assert(slot >= 0 && slot < EEE::ResidentsPerEngagement && !seen[slot]);
                 seen[slot] = true;
                 const auto& site = sites[group + slot];
-                assert(site.variant >= 0 && site.variant < static_cast<int>(sizeof(EEE::Catalog) / sizeof(EEE::Catalog[0])));
+                if (site.variant < 0) {
+                    assert(compact && spawned > available);
+                    continue;
+                }
+                assert(site.variant < static_cast<int>(sizeof(EEE::Catalog) / sizeof(EEE::Catalog[0])));
+                assert(site.room >= -1 && site.footprint >= 40 && site.footprint <= 90);
                 assert(EEE::IsFighter(site.variant) == EEE::FighterSlot(slot));
                 count += EEE::IsFighter(site.variant);
             }
-            assert(count == fighters[level - 1]);
+            const int effective = level < available ? level : available;
+            assert(count == fighters[effective - 1]);
         }
     }
 }
@@ -53,9 +61,24 @@ int main() {
     TestResidents(EEE::RiverResidents);
     TestResidents(EEE::ValleyResidents);
     TestResidents(EEE::LakeResidents);
-    TestResidents(EEE::TrailResidents);
+    TestResidents(EEE::TrailResidents, true);
+    TestResidents(EEE::KokiriResidents, true);
+    TestResidents(EEE::WoodsResidents, true);
+    TestResidents(EEE::FountainResidents, true);
+    TestResidents(EEE::CraterResidents, true);
+    TestResidents(EEE::WastelandResidents);
+    TestResidents(EEE::RuinsResidents, true);
+    TestResidents(EEE::GraveResidents, true);
     TestResidents(EEE::MeadowResidents, true);
     TestResidents(EEE::ColossusResidents);
+
+    assert(EEE::RetryLiveRemoval(false, false, true, false, 3, 0));
+    assert(!EEE::RetryLiveRemoval(false, false, true, true, 3, 0));
+    assert(!EEE::RetryLiveRemoval(false, false, true, false, 0, 0));
+    assert(!EEE::RetryLiveRemoval(false, true, true, false, 3, 0));
+    assert(!EEE::RetryLiveRemoval(true, false, true, false, 3, 0));
+    assert(!EEE::RetryLiveRemoval(false, false, false, false, 3, 0));
+    assert(!EEE::RetryLiveRemoval(false, false, true, false, 3, 4));
 
     EEE::PursuitProgress progress;
     assert(!progress.Observe(500.0f));

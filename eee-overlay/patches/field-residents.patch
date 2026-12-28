@@ -682,18 +682,27 @@
          }
      }
  }
-@@ -1496,3 +1496,12 @@
+@@ -1496,3 +1496,21 @@
 
      return false;
  }
 +
 +s32 EEE_Navigate_Wf(Actor* actor, s32 vault) {
 +    EnWf* this = (EnWf*)actor;
-+    const s32 allowed = this->actionFunc == EnWf_Wait || this->actionFunc == EnWf_RunAtPlayer || this->actionFunc == EnWf_Sidestep;
++    const s32 allowed = this->actionFunc == EnWf_RunAtPlayer || this->actionFunc == EnWf_Sidestep;
 +    if (vault && allowed) {
 +        Animation_MorphToPlayOnce(&this->skelAnime, &gWolfosBackflippingAnim, -2.0f);
 +    }
 +    return allowed;
++}
++
++void EEE_FinishNavigate_Wf(Actor* actor, PlayState* play) {
++    EnWf* this = (EnWf*)actor;
++    if (this->actionFunc == EnWf_RunAtPlayer) {
++        EnWf_SetupRunAtPlayer(this, play);
++    } else if (this->actionFunc == EnWf_Sidestep) {
++        EnWf_SetupSidestep(this, play);
++    }
 +}
 --- a/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
 +++ b/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
