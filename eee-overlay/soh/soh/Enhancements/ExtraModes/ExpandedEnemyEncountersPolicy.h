@@ -614,6 +614,85 @@ constexpr FieldSite Commanders[] = {
 };
 
 static_assert(sizeof(Residents) / sizeof(FieldSite) == MaxFieldResidents);
+constexpr FieldSite RiverBoss[] = {{"River bank captain", -1024, 96, 182, -16384, 14, 0, 90}};
+constexpr FieldSite ValleyBoss[] = {{"Valley captain", 841, 31, 113, 0, 22, 0, 90}};
+constexpr FieldSite LakeBoss[] = {{"Lake shoreline captain", -2776, -935, 2212, 0, 14, 0, 90}};
+constexpr FieldSite TrailBoss[] = {{"Mountain patrol leader", -1892, 434, 616, -16384, 37, 0, 54}};
+constexpr FieldSite MeadowBoss[] = {{"Meadow commander", 42, 480, -3036, 0, 49, 0, 90}};
+constexpr FieldSite ColossusBoss[] = {{"Colossus ruins captain", 2660, 62, 8, -16384, 22, 0, 90}};
+constexpr FieldSite KokiriBoss[] = {{"Grove commander", 2939, -2, -468, -16384, 49, 1, 90}};
+constexpr FieldSite WoodsBoss[] = {{"Woods glade captain", -1115, 0, 260, 0, 51, 9, 90}};
+constexpr FieldSite FountainBoss[] = {{"Fountain guardian", 263, 55, 2495, -16384, 14, 0, 90}};
+constexpr FieldSite CraterBoss[] = {{"Crater commander", 1251, 231, -346, -16384, 14, 1, 90}};
+constexpr FieldSite WastelandBoss[] = {{"Dune commander", -1209, 33, -996, -16384, 14, 1, 90}};
+constexpr FieldSite RuinsBoss[] = {{"Ruined market captain", 8, 0, -545, 0, 51, 0, 90}};
+constexpr FieldSite GraveBoss[] = {{"Graveyard overseer", 582, 181, 225, -16384, 51, 1, 90}};
+constexpr FieldSite CastleBoss[] = {
+    {"Castle outer slope", 355, 1382, 1375, -16384, 9},
+    {"Castle eastern flank", 930, 1297, 1720, -16384, 56},
+};
+
+constexpr FieldSite ForestPilot[ResidentsPerEngagement] = {
+    {"Forest entry grove", -90, 309, 660, 0, 39, 0, 60},
+    {"Forest entry grove", 225, 309, 705, 0, 34, 0, 60},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+};
+constexpr FieldSite IcePilot[ResidentsPerEngagement] = {
+    {"Ice Cavern Freezard room", 230, -10, 1045, 0, 57, 1, 60},
+    {"Ice Cavern Freezard room", -265, -10, 1225, 0, 26, 1, 60},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+};
+constexpr FieldSite TombPilot[ResidentsPerEngagement] = {
+    {"Royal Tomb crypt", -55, 0, 335, 0, 51, 1, 60},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+    {nullptr, 0, 0, 0, 0, -1},
+};
+constexpr int DungeonPilotSlots = 2;
+constexpr bool LargeHeightMismatch(float postY, float actorY, float playerFloor) {
+    const float postGap = postY - actorY;
+    const float playerGap = playerFloor - actorY;
+    return (postGap > 575.0f || postGap < -575.0f) && (playerGap > 425.0f || playerGap < -425.0f);
+}
+
 static_assert(sizeof(Commanders) / sizeof(FieldSite) == MaxFieldBosses);
 
 
