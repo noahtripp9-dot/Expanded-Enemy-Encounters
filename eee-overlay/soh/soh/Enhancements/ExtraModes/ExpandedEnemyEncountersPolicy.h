@@ -632,61 +632,6 @@ constexpr FieldSite CastleBoss[] = {
     {"Castle eastern flank", 930, 1297, 1720, -16384, 56},
 };
 
-constexpr FieldSite ForestPilot[ResidentsPerEngagement] = {
-    {"Forest entry grove", -90, 309, 660, 0, 39, 0, 60},
-    {"Forest entry grove", 225, 309, 705, 0, 34, 0, 60},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-};
-constexpr FieldSite IcePilot[ResidentsPerEngagement] = {
-    {"Ice Cavern Freezard room", 230, -10, 1045, 0, 57, 1, 60},
-    {"Ice Cavern Freezard room", -265, -10, 1225, 0, 26, 1, 60},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-};
-constexpr FieldSite TombPilot[ResidentsPerEngagement] = {
-    {"Royal Tomb crypt", -55, 0, 335, 0, 51, 1, 60},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-    {nullptr, 0, 0, 0, 0, -1},
-};
-constexpr int DungeonPilotSlots = 2;
 constexpr bool LargeHeightMismatch(float postY, float actorY, float playerFloor) {
     const float postGap = postY - actorY;
     const float playerGap = playerFloor - actorY;

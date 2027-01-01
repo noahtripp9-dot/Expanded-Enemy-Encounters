@@ -126,6 +126,7 @@ constexpr EnemyVariant Wolfos{"Wolfos", ACTOR_EN_WF, -256, 0};
 constexpr EnemyVariant RedTektite{"Red Tektite", ACTOR_EN_TITE, -1, -1};
 constexpr EnemyVariant Guay{"Guay", ACTOR_EN_CROW, 0, 0};
 constexpr EnemyVariant Keese{"Keese", ACTOR_EN_FIREFLY, 2, 2};
+struct DungeonPost;
 struct FieldMember {
     const EEE::FieldSite* site = nullptr;
     EnemyVariant variant{};
@@ -137,7 +138,7 @@ struct FieldMember {
     int pursuitMemory = 0;
     int scene = SCENE_HYRULE_FIELD;
     int room = 0;
-    bool dungeon = false;
+    const DungeonPost* dungeonPost = nullptr;
     int savedHealth = -1;
     s16 savedYaw = 0;
     bool alerted = false;
@@ -259,6 +260,76 @@ Mode ConfiguredMode() {
     return legacyCustom ? Mode::CustomPresets : Mode::WorldPresets;
 }
 
+struct DungeonPost {
+    EEE::FieldSite site{nullptr, 0, 0, 0, 0, -1};
+    Vec3s alternate{};
+    int minDensity = 1;
+    bool flyersOnly = false;
+};
+
+constexpr int DungeonRoomSlots = 2;
+struct DungeonRoom {
+    int room;
+    s16 nativeEnemies[3];
+    DungeonPost posts[DungeonRoomSlots];
+    bool checkedPosts = true;
+};
+
+// Standard Adult layouts. Only rooms with independent encounters have resident posts.
+// These are floor coordinates, including for flyers. The compatibility resolver supplies flight height.
+constexpr DungeonRoom FireRooms[] = {
+    {1, {ACTOR_EN_FIREFLY, ACTOR_EN_BB, -1},
+     {{{"Fire lava-lake stone crossing", 2070, 151, -5, 0, 16, 1, 55}, {1410, 150, -5}, 1, true}}},
+    {5, {ACTOR_EN_BW, -1, -1},
+     {{{"Fire boulder maze alcoves", 1580, 2800, 255, 0, 54, 5, 55}, {1550, 2800, 405}}}},
+    {13, {ACTOR_EN_FIREFLY, -1, -1},
+     {{{"Fire upper maze floor", -1300, 4400, 130, 0, 16, 13, 55}, {-1300, 4400, -80}, 1, true},
+      {{"Fire upper maze outer ledge", -1855, 4400, 445, 0, 16, 13, 55}, {-1645, 4400, 430}, 7, true}}},
+    {16, {ACTOR_EN_BB, -1, -1},
+     {{{"Fire Bubble room stone shelf", 775, 2840, -345, 0, 16, 16, 55}, {1375, 2840, -855}, 1, true}}},
+    {21, {ACTOR_EN_FIREFLY, -1, -1},
+     {{{"Fire lava lift upper landing", 3095, 640, -340, 0, 16, 21, 55}, {3095, 640, 335}, 1, true}}},
+};
+constexpr DungeonRoom ForestRooms[] = {
+    {0, {ACTOR_EN_WF, -1, -1},
+     {{{"Forest entry grove", -150, 309, 742, 0, 39, 0, 60}, {-160, 309, 335}},
+      {{"Forest entry grove", 225, 309, 705, 0, 34, 0, 60}, {380, 309, 545}, 2}}},
+    {7, {ACTOR_EN_DEKUBABA, ACTOR_EN_SW, ACTOR_EN_OKUTA},
+     {{{"Forest east courtyard dry bank", 595, 210, -2975, 0, 34, 7, 55}, {595, 207, -2765}, 1, true}}},
+    {8, {ACTOR_EN_DEKUBABA, ACTOR_EN_SW, ACTOR_EN_OKUTA},
+     {{{"Forest west courtyard dry bank", -1200, 203, -2870, 0, 39, 8, 55}, {-1425, 203, -2795}}}},
+};
+constexpr DungeonRoom IceRooms[] = {
+    {1, {ACTOR_EN_FZ, -1, -1},
+     {{{"Ice Cavern Freezard room", 230, -10, 1045, 0, 57, 1, 60}},
+      {{"Ice Cavern Freezard room", -265, -10, 1225, 0, 26, 1, 60}, {}, 2}}, false},
+};
+constexpr DungeonRoom TombRooms[] = {
+    {1, {ACTOR_EN_RD, -1, -1},
+     {{{"Royal Tomb crypt", -5, 0, 665, 0, 51, 1, 60}, {-260, 0, -40}}}},
+};
+template <size_t Size>
+constexpr bool ValidDungeonRooms(const DungeonRoom (&rooms)[Size], int dedicatedRoom = -1) {
+    if (Size * DungeonRoomSlots > EEE::MaxFieldResidents) return false;
+    for (size_t index = 0; index < Size; ++index) {
+        const auto& room = rooms[index];
+        if (room.room == dedicatedRoom || (index > 0 && room.room <= rooms[index - 1].room) ||
+            room.posts[0].site.variant < 0) return false;
+        for (const auto& post : room.posts) {
+            if (post.site.variant < 0) continue;
+            if (post.site.room != room.room || post.site.variant >= static_cast<int>(std::size(EEE::Catalog)) ||
+                post.minDensity < 1 || post.minDensity > EEE::MaxDifficulty ||
+                (room.checkedPosts && post.alternate.x == post.site.x &&
+                 post.alternate.y == post.site.y && post.alternate.z == post.site.z)) return false;
+        }
+    }
+    return true;
+}
+static_assert(ValidDungeonRooms(FireRooms, FireTempleTorchSlugRoom) && FireRooms[0].room > 0);
+static_assert(ValidDungeonRooms(ForestRooms, ForestChestRoom) && ForestRooms[0].room == 0);
+static_assert(ValidDungeonRooms(IceRooms) && IceRooms[0].posts[1].minDensity == 2);
+static_assert(ValidDungeonRooms(TombRooms) && TombRooms[0].posts[1].site.variant < 0);
+
 struct ResidentRegion {
     int scene;
     int room;
@@ -271,7 +342,10 @@ struct ResidentRegion {
     bool compact = false;
     const EEE::FieldSite* bosses = nullptr;
     int bossSites = 0;
-    bool dungeon = false;
+    const DungeonRoom* rooms = nullptr;
+    int roomCount = 0;
+
+    bool dungeon() const { return rooms != nullptr; }
 };
 constexpr ResidentRegion ResidentRegions[] = {
     {SCENE_HYRULE_FIELD, 0, "Hyrule Field", "HyruleField", EEE::Residents, EEE::EngagementCount, true, 4600.0f, false, EEE::Commanders, EEE::MaxFieldBosses},
@@ -290,12 +364,14 @@ constexpr ResidentRegion ResidentRegions[] = {
     {SCENE_GRAVEYARD, -1, "Graveyard", "Graveyard", EEE::GraveResidents, 1, false, 2400.0f, true, EEE::GraveBoss, 1},
     {SCENE_OUTSIDE_GANONS_CASTLE, 0, "Ganon's Castle Exterior", "GanonsCastleExterior", EEE::CastleBoss, 0,
      false, 3000.0f, false, EEE::CastleBoss, 2},
-    {SCENE_FOREST_TEMPLE, 0, "Forest Temple", "ForestTemple", EEE::ForestPilot, 1,
-     false, 1100.0f, true, nullptr, 0, true},
-    {SCENE_ICE_CAVERN, 1, "Ice Cavern", "IceCavern", EEE::IcePilot, 1,
-     false, 1000.0f, true, nullptr, 0, true},
-    {SCENE_ROYAL_FAMILYS_TOMB, 1, "Royal Family's Tomb", "RoyalTomb", EEE::TombPilot, 1,
-     false, 900.0f, true, nullptr, 0, true},
+    {SCENE_FIRE_TEMPLE, -1, "Fire Temple", "FireTemple", nullptr, 0,
+     false, 1100.0f, true, nullptr, 0, FireRooms, std::size(FireRooms)},
+    {SCENE_FOREST_TEMPLE, -1, "Forest Temple", "ForestTemple", nullptr, 0,
+     false, 1100.0f, true, nullptr, 0, ForestRooms, std::size(ForestRooms)},
+    {SCENE_ICE_CAVERN, -1, "Ice Cavern", "IceCavern", nullptr, 0,
+     false, 1000.0f, true, nullptr, 0, IceRooms, std::size(IceRooms)},
+    {SCENE_ROYAL_FAMILYS_TOMB, -1, "Royal Family's Tomb", "RoyalTomb", nullptr, 0,
+     false, 900.0f, true, nullptr, 0, TombRooms, std::size(TombRooms)},
 };
 
 const ResidentRegion* RegionForScene(int scene) {
@@ -305,7 +381,22 @@ const ResidentRegion* RegionForScene(int scene) {
     return nullptr;
 }
 
+const DungeonRoom* DungeonRoomFor(const ResidentRegion& region, int room) {
+    for (int i = 0; i < region.roomCount; ++i) {
+        if (region.rooms[i].room == room) return &region.rooms[i];
+    }
+    return nullptr;
+}
+
 bool InRegionPreset(const ResidentRegion& region, int variant) {
+    if (region.dungeon()) {
+        for (int i = 0; i < region.roomCount; ++i) {
+            for (const auto& post : region.rooms[i].posts) {
+                if (post.site.variant == variant) return true;
+            }
+        }
+        return false;
+    }
     const auto* end = region.sites + region.groups * EEE::ResidentsPerEngagement;
     return std::any_of(region.sites, end, [&](const EEE::FieldSite& site) { return site.variant == variant; });
 }
@@ -315,6 +406,7 @@ int SiteRoom(const ResidentRegion& region, const EEE::FieldSite& site) {
 }
 
 bool RegionAllowsRoom(const ResidentRegion& region, int room) {
+    if (region.dungeon()) return DungeonRoomFor(region, room) != nullptr;
     const auto* end = region.sites + region.groups * EEE::ResidentsPerEngagement;
     if (std::any_of(region.sites, end, [&](const EEE::FieldSite& site) {
         return site.variant >= 0 && SiteRoom(region, site) == room;
@@ -326,12 +418,19 @@ bool RegionAllowsRoom(const ResidentRegion& region, int room) {
 }
 
 int RegionSlots(const ResidentRegion& region, int difficulty) {
-    const int slots = EEE::ResidentsAtDifficulty(difficulty, region.compact);
-    return region.dungeon ? std::min(EEE::DungeonPilotSlots, slots) : slots;
+    return EEE::ResidentsAtDifficulty(difficulty, region.compact);
 }
 
 int RegionResidentTarget(const ResidentRegion& region, int level) {
     int count = 0;
+    if (region.dungeon()) {
+        for (int i = 0; i < region.roomCount; ++i) {
+            for (const auto& post : region.rooms[i].posts) {
+                count += post.site.variant >= 0 && EEE::DifficultyLevel(level) >= post.minDensity;
+            }
+        }
+        return count;
+    }
     for (int group = 0; group < region.groups; ++group) {
         for (int rank = 0; rank < RegionSlots(region, level); ++rank) {
             const int slot = group * EEE::ResidentsPerEngagement + EEE::ResidentSlot(rank, region.compact);
@@ -496,7 +595,7 @@ void ResetVisit() {
     chestTrial = {};
 }
 
-bool GroundAt(PlayState* play, float x, float z, float referenceY, float& result) {
+bool GroundAt(PlayState* play, float x, float z, float referenceY, float& result, bool dungeonPost = false) {
     if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(referenceY)) {
         return false;
     }
@@ -507,6 +606,13 @@ bool GroundAt(PlayState* play, float x, float z, float referenceY, float& result
     if (!std::isfinite(result) || result <= BGCHECK_Y_MIN || bgId != BGCHECK_SCENE ||
         std::fabs(result - referenceY) > 42.0f) {
         return false;
+    }
+    if (dungeonPost) {
+        const auto floorType = func_80041D4C(&play->colCtx, &poly, bgId);
+        // The player actor treats these floor types as damage or void-out surfaces.
+        if (floorType == 2 || floorType == 3 || floorType == 4 || floorType == 7 || floorType == 12 ||
+            SurfaceType_GetSceneExitIndex(&play->colCtx, &poly, bgId) != 0 ||
+            SurfaceType_IsWallDamage(&play->colCtx, &poly, bgId)) return false;
     }
     WaterBox* water = nullptr;
     float surface = 0.0f;
@@ -643,17 +749,17 @@ float DistanceXZSquared(const Vec3f& first, const Vec3f& second) {
     return dx * dx + dz * dz;
 }
 
-bool BossSiteClear(PlayState* play, Vec3f& pos, int width = 90) {
-    if (!GroundAt(play, pos.x, pos.z, pos.y, pos.y)) {
-        return false;
+const char* SiteRejection(PlayState* play, Vec3f& pos, int width, bool dungeonPost) {
+    if (!GroundAt(play, pos.x, pos.z, pos.y, pos.y, dungeonPost)) {
+        return "no safe floor";
     }
     const float clearance = static_cast<float>(width);
     const float footprint[][2] = {{clearance, 0}, {-clearance, 0}, {0, clearance}, {0, -clearance}};
     for (const auto& offset : footprint) {
         float y;
-        if (!GroundAt(play, pos.x + offset[0], pos.z + offset[1], pos.y, y) ||
+        if (!GroundAt(play, pos.x + offset[0], pos.z + offset[1], pos.y, y, dungeonPost) ||
             std::fabs(y - pos.y) > 25.0f) {
-            return false;
+            return "unsafe footprint or floor edge";
         }
     }
     Vec3f torso{pos.x, pos.y + 90.0f, pos.z};
@@ -661,14 +767,37 @@ bool BossSiteClear(PlayState* play, Vec3f& pos, int width = 90) {
     const float body = std::min(60.0f, clearance * 0.78f);
     if (BgCheck_SphVsFirstPoly(&play->colCtx, &torso, body) ||
         BgCheck_SphVsFirstPoly(&play->colCtx, &upper, body)) {
-        return false;
+        return "insufficient body clearance";
     }
     for (Actor* enemy = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; enemy; enemy = enemy->next) {
+        if (dungeonPost && (enemy->room != play->roomCtx.curRoom.num || enemy->update == nullptr ||
+                            std::fabs(pos.y - enemy->world.pos.y) > 170.0f)) continue;
         if (DistanceXZSquared(pos, enemy->world.pos) < 170.0f * 170.0f) {
-            return false;
+            return "enemy spacing";
         }
     }
-    return true;
+    if (dungeonPost) {
+        const auto& transitions = play->transiActorCtx;
+        const int room = play->roomCtx.curRoom.num;
+        for (int i = 0; i < transitions.numActors; ++i) {
+            const auto& door = transitions.list[i];
+            if (door.sides[0].room != room && door.sides[1].room != room) continue;
+            const Vec3f approach{static_cast<float>(door.pos.x), static_cast<float>(door.pos.y),
+                                 static_cast<float>(door.pos.z)};
+            if (std::fabs(pos.y - approach.y) < 145.0f &&
+                DistanceXZSquared(pos, approach) < 165.0f * 165.0f) return "door approach";
+        }
+        for (int category = 0; category < ACTORCAT_MAX; ++category) {
+            for (Actor* actor = play->actorCtx.actorLists[category].head; actor; actor = actor->next) {
+                if (actor->room != room || actor->update == nullptr ||
+                    (actor->id != ACTOR_EN_GOROIWA && actor->id != ACTOR_BG_HIDAN_FIREWALL &&
+                     actor->id != ACTOR_BG_HIDAN_FWBIG) ||
+                    std::fabs(pos.y - actor->world.pos.y) > 145.0f) continue;
+                if (DistanceXZSquared(pos, actor->world.pos) < 125.0f * 125.0f) return "moving hazard or firewall";
+            }
+        }
+    }
+    return nullptr;
 }
 
 bool FieldBossesEnabled() {
@@ -708,13 +837,17 @@ void TrackExtra(PlayState* play, Actor* extra, const EnemyVariant& variant) {
 }
 
 bool FitsResidentPost(const ResidentRegion& region, const EEE::FieldSite& site, const EnemyVariant& variant,
-                      s16& height) {
+                      s16& height, const DungeonPost* dungeonPost = nullptr) {
     const bool broad = variant.actor == ACTOR_EN_PEEHAT || variant.actor == ACTOR_EN_IK ||
         (variant.actor == ACTOR_EN_MB && variant.params == 0) || variant.actor == ACTOR_EN_DODONGO ||
         variant.actor == ACTOR_EN_FLOORMAS || variant.actor == ACTOR_EN_TP || variant.actor == ACTOR_EN_ST;
     if (site.footprint < 65 && broad) return false;
-    if (region.dungeon && variant.actor != ACTOR_EN_TEST && variant.actor != ACTOR_EN_ZF &&
-        variant.actor != ACTOR_EN_WF && variant.actor != ACTOR_EN_FIREFLY && variant.actor != ACTOR_EN_RD) return false;
+    if (dungeonPost != nullptr) {
+        if (dungeonPost->flyersOnly && variant.actor != ACTOR_EN_FIREFLY) return false;
+        if (variant.actor != ACTOR_EN_TEST && variant.actor != ACTOR_EN_ZF && variant.actor != ACTOR_EN_WF &&
+            variant.actor != ACTOR_EN_FIREFLY && variant.actor != ACTOR_EN_RD &&
+            !(region.scene == SCENE_FIRE_TEMPLE && variant.actor == ACTOR_EN_BW)) return false;
+    }
     return EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, region.scene, SiteRoom(region, site), &height);
 }
 
@@ -736,7 +869,8 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
         }
         if (mode == Mode::CustomPresets && RegionRosterSelected(region, i)) pool.push_back(i);
     }
-    const auto plan = [&](int slot, const EEE::FieldSite& site, int variantIndex, bool commander) {
+    const auto plan = [&](int slot, const EEE::FieldSite& site, int variantIndex, bool commander,
+                          const DungeonPost* dungeonPost = nullptr) {
         auto& member = fieldVisit.members[slot];
         member.variant = CatalogVariant(variantIndex);
         member.variantIndex = variantIndex;
@@ -750,8 +884,8 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
         }
         member.scene = region.scene;
         member.room = SiteRoom(region, site);
-        member.dungeon = region.dungeon;
-        if (!FitsResidentPost(region, site, member.variant, member.height)) {
+        member.dungeonPost = dungeonPost;
+        if (!FitsResidentPost(region, site, member.variant, member.height, dungeonPost)) {
             SPDLOG_WARN("[EEE field] Skipping incompatible {}", member.variant.name);
             return;
         }
@@ -760,23 +894,27 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
         member.assigned = {static_cast<float>(site.x), static_cast<float>(site.y), static_cast<float>(site.z)};
     };
     const bool custom = mode == Mode::CustomPresets;
-    for (int group = 0; group < region.groups; ++group) {
+    const bool dungeon = region.dungeon();
+    const int groups = dungeon ? region.roomCount : region.groups;
+    for (int group = 0; group < groups; ++group) {
         int distribution[std::size(EEE::Catalog)]{};
         int fighters = 0;
         int fighterAllowance = 0;
-        for (int index = 0; index < RegionSlots(region, fieldVisit.difficulty); ++index) {
+        const int slots = dungeon ? DungeonRoomSlots : RegionSlots(region, fieldVisit.difficulty);
+        for (int index = 0; index < slots; ++index) {
             const int post = EEE::ResidentSlot(index, region.compact);
             fighterAllowance += EEE::FighterSlot(post);
-            const int slot = group * EEE::ResidentsPerEngagement + post;
-            const auto& site = region.sites[slot];
-            if (site.variant < 0) continue;
+            const int slot = group * (dungeon ? DungeonRoomSlots : EEE::ResidentsPerEngagement) + post;
+            const DungeonPost* dungeonPost = dungeon ? &region.rooms[group].posts[index] : nullptr;
+            const auto& site = dungeon ? dungeonPost->site : region.sites[slot];
+            if (site.variant < 0 || (dungeon && fieldVisit.difficulty < dungeonPost->minDensity)) continue;
             int selected = custom ? -1 : site.variant;
             for (size_t i = 0; custom && i < pool.size(); ++i) {
                 const int variant = pool[(group + i) % pool.size()];
                 const EnemyVariant candidate = CatalogVariant(variant);
                 s16 height;
-                if (!FitsResidentPost(region, site, candidate, height) ||
-                    (fighters >= fighterAllowance && EEE::IsFighter(variant)) ||
+                if (!FitsResidentPost(region, site, candidate, height, dungeonPost) ||
+                    (!dungeon && fighters >= fighterAllowance && EEE::IsFighter(variant)) ||
                     (EEE::UniqueVariant(variant) && std::any_of(std::begin(fieldVisit.members),
                         std::end(fieldVisit.members), [&](const FieldMember& member) {
                             return member.site && member.variantIndex == variant;
@@ -784,9 +922,9 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
                 if (selected < 0 || distribution[variant] < distribution[selected]) selected = variant;
             }
             if (selected < 0) continue;
-            plan(slot, site, selected, false);
+            plan(slot, site, selected, false, dungeonPost);
             if (!fieldVisit.members[slot].site) continue;
-            fieldVisit.members[slot].engagement = group;
+            fieldVisit.members[slot].engagement = dungeon ? 0 : group;
             ++distribution[selected];
             fighters += EEE::IsFighter(selected);
             ++fieldVisit.count;
@@ -802,7 +940,7 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
         plan(slot, site, allowed ? configured : site.variant, true);
         fieldVisit.bossCount += fieldVisit.members[slot].site != nullptr;
     }
-    SPDLOG_INFO("[EEE field] Prototype 19 {} level {}: {} of {} residents planned, {} bosses, custom={}",
+    SPDLOG_INFO("[EEE field] Prototype 20 {} level {}: {} of {} residents planned, {} bosses, custom={}",
                 region.name, fieldVisit.difficulty, fieldVisit.count, RegionResidentTarget(region, fieldVisit.difficulty),
                 fieldVisit.bossCount, custom);
 }
@@ -848,8 +986,11 @@ bool FieldCapacity(PlayState* play, const FieldMember& member, const Vec3f& orig
            play->colChkCtx.colOCCount < 45;
 }
 
-bool ResidentSiteClear(PlayState* play, FieldMember& member, Vec3f& pos, int width = 0) {
-    if (!BossSiteClear(play, pos, width > 0 ? width : member.site->footprint)) return false;
+const char* ResidentSiteRejection(PlayState* play, const FieldMember& member, Vec3f& pos, int width = 0,
+                                  bool dungeonPost = false) {
+    if (const auto* reason = SiteRejection(play, pos, width > 0 ? width : member.site->footprint, dungeonPost)) {
+        return reason;
+    }
     const auto& variant = member.variant;
     const bool heavy = (variant.actor == ACTOR_EN_MB && variant.params == 0) ||
                        (variant.actor == ACTOR_EN_PEEHAT && variant.params == -1);
@@ -859,14 +1000,14 @@ bool ResidentSiteClear(PlayState* play, FieldMember& member, Vec3f& pos, int wid
         for (const auto& delta : ring) {
             Vec3f edge{pos.x + delta[0], pos.y, pos.z + delta[1]};
             if (!GroundAt(play, edge.x, edge.z, pos.y, edge.y)) {
-                return false;
+                return "heavy actor footprint";
             }
             Vec3f start{pos.x, pos.y + 65, pos.z};
             edge.y += 65;
             Vec3f hit{};
             CollisionPoly* poly = nullptr;
             if (BgCheck_AnyLineTest2(&play->colCtx, &start, &edge, &hit, &poly, true, true, true, false)) {
-                return false;
+                return "heavy actor wall clearance";
             }
         }
     }
@@ -875,7 +1016,7 @@ bool ResidentSiteClear(PlayState* play, FieldMember& member, Vec3f& pos, int wid
         Vec3f top{pos.x, pos.y + 850.0f, pos.z}, hit{};
         CollisionPoly* poly = nullptr;
         if (!BgCheck_AnyLineTest2(&play->colCtx, &from, &top, &hit, &poly, false, true, false, false)) {
-            return false;
+            return "missing ceiling";
         }
     }
     if (member.height > 0) {
@@ -885,10 +1026,14 @@ bool ResidentSiteClear(PlayState* play, FieldMember& member, Vec3f& pos, int wid
         pos.y += member.height;
         if (BgCheck_AnyLineTest2(&play->colCtx, &start, &pos, &hit, &poly, true, true, true, false) ||
             BgCheck_SphVsFirstPoly(&play->colCtx, &pos, 40.0f)) {
-            return false;
+            return "blocked flight clearance";
         }
     }
-    return true;
+    return nullptr;
+}
+
+bool ResidentSiteClear(PlayState* play, const FieldMember& member, Vec3f& pos, int width = 0) {
+    return ResidentSiteRejection(play, member, pos, width) == nullptr;
 }
 
 int ResidentSlotId(const FieldMember& member) {
@@ -901,8 +1046,34 @@ Vec3f ResidentPost(const FieldMember& member) {
 
 bool ClearSegment(PlayState* play, Vec3f from, Vec3f to);
 
-bool FindSpawnPoint(PlayState* play, FieldMember& member, Vec3f& pos) {
-    if (ResidentSiteClear(play, member, pos)) return true;
+bool FindSpawnPoint(PlayState* play, FieldMember& member, Vec3f& pos, const DungeonRoom* room,
+                    const char*& reason) {
+    if (room && room->checkedPosts) {
+        const Vec3f& player = GET_PLAYER(play)->actor.world.pos;
+        const auto check = [&](Vec3f& point) -> const char* {
+            if (DistanceXZSquared(player, point) < 145.0f * 145.0f) return "too close to Link";
+            return ResidentSiteRejection(play, member, point, 0, true);
+        };
+        // A return rechecks the authored ground rather than stacking flight height on a previously used spawn.
+        pos = ResidentPost(member);
+        reason = check(pos);
+        if (reason == nullptr) return true;
+        const auto& fallback = member.dungeonPost->alternate;
+        Vec3f alternate{static_cast<float>(fallback.x), static_cast<float>(fallback.y), static_cast<float>(fallback.z)};
+        if (const auto* fallbackReason = check(alternate)) {
+            if (member.attempts == 8) {
+                SPDLOG_WARN("[EEE dungeon] {} at {} room={} primary rejected: {}; fallback rejected: {}",
+                            member.variant.name, member.site->territory, member.room, reason, fallbackReason);
+            }
+            return false;
+        }
+        pos = alternate;
+        SPDLOG_INFO("[EEE dungeon] {} at {} room={} using fallback after {}", member.variant.name,
+                    member.site->territory, member.room, reason);
+        return true;
+    }
+    reason = ResidentSiteRejection(play, member, pos);
+    if (reason == nullptr) return true;
     if (!member.returnSpawn || member.attempts < 2) return false;
     const Vec3f reference = member.assigned;
     constexpr float offsets[][2] = {{205,0}, {0,205}, {-205,0}, {0,-205}, {145,145}, {-145,145}, {-145,-145}, {145,-145}};
@@ -976,12 +1147,12 @@ void CheckResident(FieldMember& member, PlayState* play) {
     }
 }
 
-bool DungeonNativesPresent(PlayState* play) {
-    const int expected = play->sceneNum == SCENE_FOREST_TEMPLE ? ACTOR_EN_WF :
-        (play->sceneNum == SCENE_ICE_CAVERN ? ACTOR_EN_FZ : ACTOR_EN_RD);
+bool DungeonNativesPresent(PlayState* play, const DungeonRoom& room) {
     for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; actor; actor = actor->next) {
-        if (actor->id == expected && actor->room == play->roomCtx.curRoom.num && actor->update &&
-            actor->colChkInfo.health > 0 && !FindResident(actor)) return true;
+        if (actor->room == room.room && actor->init == nullptr && actor->update &&
+            actor->colChkInfo.health > 0 && !FindResident(actor) &&
+            std::find(std::begin(room.nativeEnemies), std::end(room.nativeEnemies), actor->id) !=
+                std::end(room.nativeEnemies)) return true;
     }
     return false;
 }
@@ -992,12 +1163,14 @@ void UpdateField(PlayState* play, const ResidentRegion& region, Mode mode) {
         (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, play->roomCtx.curRoom.num)) {
         return;
     }
-    if (region.dungeon && Flags_GetTempClear(play, play->roomCtx.curRoom.num)) return;
+    const auto* dungeonRoom = DungeonRoomFor(region, play->roomCtx.curRoom.num);
+    if (dungeonRoom && (Flags_GetTempClear(play, dungeonRoom->room) ||
+                        play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF)) return;
     if (!fieldVisit.prepared) {
         PrepareFieldVisit(play, region, mode);
     }
     const Vec3f origin = player->actor.world.pos;
-    const bool canStartDungeonEnemies = !region.dungeon || DungeonNativesPresent(play);
+    const bool canStartDungeonEnemies = !dungeonRoom || DungeonNativesPresent(play, *dungeonRoom);
     const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
     FieldMember* candidates[EEE::MaxFieldResidents + EEE::MaxFieldBosses]{};
     int count = 0;
@@ -1035,10 +1208,13 @@ void UpdateField(PlayState* play, const ResidentRegion& region, Mode mode) {
         }
         const float radius = mounted ? 3600.0f : 3000.0f;
         const float dist = DistanceXZSquared(origin, member.assigned);
-        const float minimum = region.dungeon ? 145.0f : 320.0f;
-        if (dist > radius * radius || dist < minimum * minimum) continue;
+        const bool checkedPost = dungeonRoom && dungeonRoom->checkedPosts;
+        const float minimum = dungeonRoom ? 145.0f : 320.0f;
+        if (dist > radius * radius || (!checkedPost && dist < minimum * minimum)) continue;
+        if (checkedPost && (!(player->actor.bgCheckFlags & 1) ||
+                            std::fabs(origin.y - member.site->y) > 125.0f)) continue;
         if ((member.site->footprint < 65 || member.resumeChase) && std::fabs(origin.y - member.assigned.y) > 290.0f) continue;
-        if (!region.dungeon && !member.returnSpawn && fieldVisit.frames > 8 && dist < 900.0f * 900.0f) {
+        if (!region.dungeon() && !member.returnSpawn && fieldVisit.frames > 8 && dist < 900.0f * 900.0f) {
             Vec3f target = member.assigned;
             target.y += 40.0f;
             if (ClearSegment(play, player->actor.focus.pos, target)) continue;
@@ -1079,9 +1255,12 @@ void UpdateField(PlayState* play, const ResidentRegion& region, Mode mode) {
         member.cooldown = member.attempts > 8 ? 75 : 15;
         const auto& variant = member.variant;
         Vec3f pos = member.assigned;
-        if (!FindSpawnPoint(play, member, pos)) {
-            if (member.attempts == 8) SPDLOG_WARN("[EEE field] Unsafe site for {} at {} slot={} room={}",
-                                                  variant.name, member.site->territory, ResidentSlotId(member), member.room);
+        const char* reason = nullptr;
+        if (!FindSpawnPoint(play, member, pos, dungeonRoom, reason)) {
+            if (member.attempts == 8 && (!dungeonRoom || !dungeonRoom->checkedPosts)) {
+                SPDLOG_WARN("[EEE field] Unsafe site for {} at {} slot={} room={}: {}",
+                            variant.name, member.site->territory, ResidentSlotId(member), member.room, reason);
+            }
             continue;
         }
         const Vec3f assigned = member.assigned;
@@ -1168,7 +1347,7 @@ void PursuitFrame(PlayState* play, const ResidentRegion& region) {
         }
         const float leash = member.commander ? 3800.0f : region.chaseLimit;
         const float playerFromPost = DistanceXZSquared(post, player->actor.world.pos);
-        const bool tracksElevation = !region.dungeon && !member.commander &&
+        const bool tracksElevation = !region.dungeon() && !member.commander &&
             playerFromPost <= leash * leash && Walking(actor->id, member.variant.params);
         const bool groundedPlayer = (player->actor.bgCheckFlags & 1) && player->actor.floorHeight > BGCHECK_Y_MIN;
         if (!tracksElevation) {
@@ -1180,7 +1359,7 @@ void PursuitFrame(PlayState* play, const ResidentRegion& region) {
                 member.offPostFrames = 0;
             }
         }
-        if (!region.dungeon && play->csCtx.state == CS_STATE_IDLE && playerFromPost <= leash * leash &&
+        if (!region.dungeon() && play->csCtx.state == CS_STATE_IDLE && playerFromPost <= leash * leash &&
             TryTerrainRecovery(play, region, member, *player, submerged)) continue;
         if (member.alerted && (playerFromPost > leash * leash ||
             (member.strandedFrames == 0 && member.offPostFrames == 0 && DistanceXZSquared(post, actor->world.pos) > leash * leash))) {
@@ -1940,12 +2119,6 @@ void Update() {
     }
     const int room = play->roomCtx.curRoom.num;
     const Mode mode = ConfiguredMode();
-    if (region && RegionAllowsRoom(*region, room)) {
-        if (mode != Mode::Disabled && StandardEncounterAllowed(play) &&
-            (!region->dungeon || !ResourceMgr_IsSceneMasterQuest(play->sceneNum))) UpdateField(play, *region, mode);
-        return;
-    }
-    if (region && !region->dungeon) return;
     // Unfinished clear-gated encounters reset with their vanilla group on room exit.
     if (play->sceneNum == SCENE_FIRE_TEMPLE && gateTrial.shutterIndex >= 0 && room != FireTempleTorchSlugRoom &&
         !Flags_GetClear(play, FireTempleTorchSlugRoom)) {
@@ -1956,6 +2129,13 @@ void Update() {
         !Flags_GetClear(play, ForestChestRoom)) {
         chestTrial = {};
     }
+
+    if (region && RegionAllowsRoom(*region, room)) {
+        if (mode != Mode::Disabled && StandardEncounterAllowed(play) &&
+            (!region->dungeon() || !ResourceMgr_IsSceneMasterQuest(play->sceneNum))) UpdateField(play, *region, mode);
+        return;
+    }
+    if (region && !region->dungeon()) return;
 
     const Encounter* encounter = nullptr;
     for (const auto& candidate : Encounters) {
@@ -2345,11 +2525,12 @@ void DrawFieldRoster(WidgetInfo&) {
         ImGui::EndCombo();
     }
     const auto& region = ResidentRegions[selectedRegion];
+    const bool hasResidents = region.groups > 0 || region.dungeon();
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::BeginCombo("##Enemies", "Regional Enemy Roster", ImGuiComboFlags_HeightLarge)) {
         DrawBossPicker(region);
-        if (region.bossSites > 0 && region.groups > 0) ImGui::Separator();
-        for (int index = 0; region.groups > 0 && index < EEE_RandomizerVariantCount(); ++index) {
+        if (region.bossSites > 0 && hasResidents) ImGui::Separator();
+        for (int index = 0; hasResidents && index < EEE_RandomizerVariantCount(); ++index) {
             const auto variant = CatalogVariant(index);
             bool selected = custom ? RegionRosterSelected(region, index) : InRegionPreset(region, index);
             ImGui::PushID(index);
@@ -2363,7 +2544,7 @@ void DrawFieldRoster(WidgetInfo&) {
         }
         ImGui::EndCombo();
     }
-    if (region.groups > 0 && !custom && ImGui::Button("Copy to Custom")) {
+    if (hasResidents && !custom && ImGui::Button("Copy to Custom")) {
         for (int index = 0; index < EEE_RandomizerVariantCount(); ++index) {
             CVarSetInteger(RegionRosterSetting(region, index).c_str(), InRegionPreset(region, index));
         }
@@ -2371,7 +2552,7 @@ void DrawFieldRoster(WidgetInfo&) {
         CVarSave();
     }
     const int level = EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5));
-    ImGui::TextDisabled("%s | up to %d residents + %d bosses", custom ? "Custom" : "Regional formations",
+    ImGui::TextDisabled("%s | up to %d residents + %d bosses", custom ? "Custom" : "World Presets",
                         RegionResidentTarget(region, level), FieldBossesEnabled() ? RegionBossCount(region, level) : 0);
     ImGui::TextDisabled("EEE active budget: %d / %d reserved", ReservedResidentCost(), ConfiguredActiveLimit());
     if (fieldVisit.configurationPending) ImGui::TextDisabled("Changes pending until nearby combat ends");
@@ -2396,8 +2577,8 @@ void RegisterWidgets() {
         .PreFunc(hideWhenDisabled)
         .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxDifficulty).DefaultValue(5)
                      .Format("%d / 10")
-                     .Tooltip("Each notch adds a slot per Field engagement. "
-                              "in fixed territories. Custom uses the same positions with your selected roster."));
+                     .Tooltip("Higher difficulty adds slots in eligible areas. Dungeon groups have their own room caps. "
+                              "Custom uses the same positions with your selected roster."));
     SohGui::mSohMenu->AddWidget(path, "EEE Active Enemy Limit", WIDGET_CVAR_SLIDER_INT)
         .CVar(ActiveLimitSetting)
         .PreFunc(hideWhenDisabled)
