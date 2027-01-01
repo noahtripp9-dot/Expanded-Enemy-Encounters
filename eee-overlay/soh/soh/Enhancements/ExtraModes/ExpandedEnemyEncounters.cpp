@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -8,6 +10,9 @@
 #include <string>
 #include <vector>
 #include <imgui.h>
+#ifdef _WIN32
+#include <SDL2/SDL.h>
+#endif
 #include <spdlog/spdlog.h>
 #include <libultraship/bridge.h>
 #include "functions.h"
@@ -19,8 +24,6 @@
 #include "soh/ShipInit.hpp"
 #include "soh/SohGui/MenuTypes.h"
 #include "soh/SohGui/SohMenu.h"
-#include "src/overlays/actors/ovl_Door_Shutter/z_door_shutter.h"
-#include "src/overlays/actors/ovl_En_Box/z_en_box.h"
 #include "ExpandedEnemyEncountersPolicy.h"
 
 extern "C" PlayState* gPlayState;
@@ -33,7 +36,6 @@ extern "C" int EEE_RandomizerVariantCount();
 extern "C" const char* EEE_GetRandomizerVariant(int index, s16* actorId, s16* params);
 extern "C" bool EEE_ResolveRandomizerVariant(s16 actorId, s16 params, s16 scene, s8 room, s16* height);
 
-extern "C" void DoorShutter_WaitClear(DoorShutter* door, PlayState* play);
 namespace SohGui {
 extern std::shared_ptr<SohMenu> mSohMenu;
 }
@@ -111,9 +113,7 @@ constexpr const char* LegacySlotSettings[] = {
 enum class Mode { Disabled, WorldPresets, CustomPresets };
 constexpr int FireTempleTorchSlugRoom = 15;
 constexpr int ForestChestRoom = 6;
-constexpr int ForestChestFlag = 0;
 
-enum class EncounterKind { Overworld, DungeonLobby, ClearShutter, ClearChest };
 
 struct EnemyVariant {
     const char* name;
@@ -187,7 +187,8 @@ struct FieldVisit {
     bool bridgeTraversable = false;
     unsigned int nextAdaptiveProbe = 0;
     unsigned int nextTerrainRecovery = 0;
-    FieldMember members[EEE::MaxFieldResidents + EEE::MaxFieldBosses]{};
+    int lastDungeonRoom = -1;
+    std::vector<FieldMember> members = std::vector<FieldMember>(EEE::MaxFieldResidents + EEE::MaxFieldBosses);
 };
 
 FieldVisit fieldVisit;
@@ -210,24 +211,6 @@ FieldMember* FindResident(Actor* actor) {
 }
 
 constexpr int GuayCap = 2;
-
-struct EncounterSlot {
-    const EnemyVariant* variant;
-    int cap;
-};
-struct Encounter {
-    s16 scene;
-    int room;
-    EncounterKind kind;
-    EncounterSlot primary;
-    EncounterSlot secondary;
-};
-
-constexpr Encounter Encounters[] = {
-    {SCENE_FIRE_TEMPLE, 0, EncounterKind::DungeonLobby, {&Stalfos, 1}, {}},
-    {SCENE_FIRE_TEMPLE, FireTempleTorchSlugRoom, EncounterKind::ClearShutter, {&Stalfos, 1}, {}},
-    {SCENE_FOREST_TEMPLE, ForestChestRoom, EncounterKind::ClearChest, {&Stalfos, 1}, {}},
-};
 
 struct TrackedGuay {
     Actor* actor = nullptr;
@@ -267,38 +250,127 @@ struct DungeonPost {
     bool flyersOnly = false;
 };
 
-constexpr int DungeonRoomSlots = 2;
+constexpr int DungeonRoomSlots = 48;
 struct DungeonRoom {
     int room;
     s16 nativeEnemies[3];
     DungeonPost posts[DungeonRoomSlots];
     bool checkedPosts = true;
+    bool themed = false;
 };
 
-// Standard Adult layouts. Only rooms with independent encounters have resident posts.
-// These are floor coordinates, including for flyers. The compatibility resolver supplies flight height.
-constexpr DungeonRoom FireRooms[] = {
-    {1, {ACTOR_EN_FIREFLY, ACTOR_EN_BB, -1},
-     {{{"Fire lava-lake stone crossing", 2070, 151, -5, 0, 16, 1, 55}, {1410, 150, -5}, 1, true}}},
-    {5, {ACTOR_EN_BW, -1, -1},
-     {{{"Fire boulder maze alcoves", 1580, 2800, 255, 0, 54, 5, 55}, {1550, 2800, 405}}}},
-    {13, {ACTOR_EN_FIREFLY, -1, -1},
-     {{{"Fire upper maze floor", -1300, 4400, 130, 0, 16, 13, 55}, {-1300, 4400, -80}, 1, true},
-      {{"Fire upper maze outer ledge", -1855, 4400, 445, 0, 16, 13, 55}, {-1645, 4400, 430}, 7, true}}},
-    {16, {ACTOR_EN_BB, -1, -1},
-     {{{"Fire Bubble room stone shelf", 775, 2840, -345, 0, 16, 16, 55}, {1375, 2840, -855}, 1, true}}},
-    {21, {ACTOR_EN_FIREFLY, -1, -1},
-     {{{"Fire lava lift upper landing", 3095, 640, -340, 0, 16, 21, 55}, {3095, 640, 335}, 1, true}}},
+
+struct DungeonLayout {
+    int room;
+    bool spacious;
+    Vec3s floors[DungeonRoomSlots];
 };
-constexpr DungeonRoom ForestRooms[] = {
-    {0, {ACTOR_EN_WF, -1, -1},
-     {{{"Forest entry grove", -150, 309, 742, 0, 39, 0, 60}, {-160, 309, 335}},
-      {{"Forest entry grove", 225, 309, 705, 0, 34, 0, 60}, {380, 309, 545}, 2}}},
-    {7, {ACTOR_EN_DEKUBABA, ACTOR_EN_SW, ACTOR_EN_OKUTA},
-     {{{"Forest east courtyard dry bank", 595, 210, -2975, 0, 34, 7, 55}, {595, 207, -2765}, 1, true}}},
-    {8, {ACTOR_EN_DEKUBABA, ACTOR_EN_SW, ACTOR_EN_OKUTA},
-     {{{"Forest west courtyard dry bank", -1200, 203, -2870, 0, 39, 8, 55}, {-1425, 203, -2795}}}},
+
+constexpr DungeonLayout FireLayouts[] = {
+    {0, true, {{0, 189, 165}, {825, 160, 0}, {-715, 200, -55}, {-165, 0, 770}, {275, 0, -385}, {-275, 0, -220}, {330, 0, 440}, {-330, 0, 330}, {-275, 200, -110}, {275, 0, -55}, {165, 0, 770}, {0, 26, 495}, {275, 200, 110}, {-330, 0, 605}, {-220, 200, 110}, {-55, 200, -55}, {-605, 200, 110}}},
+    {1, true, {{1320, 240, -1760}, {1540, 200, 1925}, {55, 189, 165}, {2805, 200, 165}, {1430, 148, 0}, {2200, 400, -825}, {1595, 100, -1210}, {275, 0, -385}, {1650, 100, 660}, {2145, 145, 0}, {825, 160, 0}, {1760, 100, -1870}, {330, 0, 385}, {1870, 20, -110}, {275, 200, -110}, {1375, 120, 440}, {1595, 240, -1870}, {990, 100, 220}, {1155, 240, -1595}, {55, 200, -55}, {275, 200, 110}, {1045, 153, 0}, {1650, 141, 0}, {275, 0, -165}, {220, 0, 220}}},
+    {2, true, {{-110, 200, 110}, {-1375, 2980, -55}, {-1430, 200, -715}, {-1320, 200, 550}, {-660, 2800, -165}, {-275, 0, -385}, {-1045, 2800, 385}, {-715, 200, -55}, {-330, 0, 385}, {-1100, 400, -605}, {-1155, 2800, -330}, {-825, 200, -550}, {-1375, 2800, 165}, {-770, 2800, 165}, {-1265, 200, -440}, {-275, 200, -110}, {-1375, 2800, -165}, {-935, 2800, -165}, {-1155, 2800, -55}, {-1100, 2800, 165}, {-275, 0, -165}, {-605, 200, 110}, {-1265, 2800, 330}, {-825, 2800, -330}, {-220, 0, 220}}},
+    {3, false, {{330, 0, -1320}, {-275, 0, -550}, {-605, 0, -1430}, {-165, 0, -1155}, {110, 0, -770}, {-275, 0, -1595}, {330, 0, -990}, {-440, 0, -990}, {-605, 0, -1155}, {-55, 0, -605}, {-110, 0, -1430}, {165, 0, -1155}, {220, 20, -1485}}},
+    {4, true, {{2750, 2060, 110}, {2255, 2800, -220}, {2255, 2420, 220}, {2090, 2080, -385}, {2695, 2800, 330}, {2145, 2090, 495}, {2530, 2260, 770}, {2695, 2800, -330}, {2255, 2800, 220}, {2530, 2260, 55}, {2585, 2090, 495}, {2090, 2080, 0}, {2145, 2520, 0}, {2805, 2060, 385}, {2475, 2800, -220}, {2475, 2800, 220}, {2420, 2080, 330}, {2365, 2520, 55}, {2640, 2090, 275}}},
+    {5, true, {{1870, 2800, -440}, {1320, 4000, -770}, {1595, 2800, -1815}, {2145, 2800, 880}, {2695, 2800, 165}, {2200, 2800, -1155}, {1375, 2800, -1045}, {1320, 2800, 0}, {1980, 2800, 220}, {2475, 2800, -495}, {1375, 2940, -440}, {2365, 2800, 495}, {1760, 2800, 605}, {1760, 2800, -1155}, {2145, 2800, -165}, {1980, 2800, -825}, {2695, 2800, -220}, {1430, 4000, -440}, {1815, 2800, -55}, {2475, 2940, 330}, {2310, 2800, -770}, {1705, 2800, -770}, {1375, 2840, -825}, {2365, 2800, -220}, {1870, 2800, 825}, {2475, 2800, 220}, {2145, 2800, 55}, {2145, 2800, 385}, {2310, 2800, 715}, {1980, 2800, -275}, {1870, 2800, -1320}, {2310, 2800, -990}}},
+    {6, false, {{1870, 2800, -440}, {935, 2840, 330}, {1925, 2800, 550}, {2145, 2800, 55}, {1155, 2800, -110}, {1815, 2800, -55}, {1705, 2800, -715}, {880, 2840, 0}, {2145, 2800, -275}, {1980, 2800, 275}, {1650, 2800, -495}, {1760, 2800, 660}, {1980, 2800, -165}, {1760, 2800, 440}}},
+    {7, false, {{1320, 4400, -385}, {1320, 4000, -770}, {1375, 4400, -825}, {1595, 4180, -770}, {1430, 4000, -440}, {1595, 4400, -385}, {1320, 4400, -605}}},
+    {8, true, {{1375, 4400, -330}, {1375, 4669, 715}, {2310, 4672, -220}, {1760, 4680, -770}, {1815, 4592, 220}, {1595, 4180, -770}, {770, 4413, -165}, {1210, 4506, 220}, {1320, 4400, -825}, {1815, 4680, -275}, {1760, 4584, 660}, {1485, 4669, 385}, {1100, 4413, -55}, {2035, 4638, 0}, {1320, 4400, -550}, {1595, 4400, -385}, {1705, 4591, 440}, {1760, 4680, -495}, {2035, 4680, -220}, {1540, 4644, 605}, {935, 4435, 55}, {990, 4400, -220}, {1265, 4400, -165}}},
+    {9, false, {{-275, 2940, 165}, {605, 2840, -110}, {-935, 2800, 330}, {-660, 2800, -165}, {110, 2940, 165}, {-880, 2800, 55}, {-770, 2800, 220}, {-770, 2800, 440}}},
+    {10, true, {{-1485, 2800, 495}, {-1760, 2800, -1155}, {-2970, 2840, -110}, {-275, 2940, 165}, {-1045, 2800, -330}, {-2200, 2840, -330}, {-1925, 2800, 1155}, {-825, 2800, 440}, {-1760, 2800, 0}, {-1760, 2800, -605}, {-2640, 2840, -605}, {-1430, 2800, 1045}, {-2640, 2840, 220}, {-1210, 2800, 110}, {-770, 2800, 0}, {-1430, 2800, -495}, {-1540, 2800, -880}, {-660, 2800, -330}, {-2090, 2800, 880}, {-1925, 2800, -880}, {-1595, 2800, 770}, {-1320, 2800, -165}, {-2915, 2840, 165}, {-1485, 2800, -1155}, {-1155, 2800, 385}, {-935, 2800, 220}, {-2750, 2840, 55}, {-1320, 2800, 275}, {-935, 2800, -165}}},
+    {11, false, {{-1705, 2800, -660}, {-1925, 2800, 715}, {-1100, 2800, 165}, {-2255, 2840, -220}, {-1815, 2800, 110}, {-1430, 2800, 550}, {-1320, 2800, -330}, {-1925, 2800, -440}, {-1375, 2800, 275}, {-1925, 2800, 440}, {-1100, 2800, -165}, {-1485, 2800, -550}, {-1705, 2800, 605}, {-1925, 2800, -715}, {-1595, 2800, 440}}},
+    {12, false, {{-2090, 4400, -165}, {-2915, 4000, 440}, {-2530, 4000, 0}, {-2915, 4180, 0}, {-2585, 4400, -220}, {-2530, 4000, 440}, {-2750, 4180, 220}, {-2145, 4400, 55}, {-2365, 4400, -165}}},
+    {13, true, {{-2090, 4400, -165}, {-1540, 4620, 825}, {-2750, 4180, 165}, {-2585, 4680, 220}, {-1650, 4500, -825}, {-1155, 4620, 110}, {-1815, 4400, 440}, {-1980, 4680, 275}, {-2585, 4400, -220}, {-2035, 4540, -550}, {-2420, 4580, -55}, {-1650, 4400, -495}, {-1815, 4620, 605}, {-1265, 4520, 330}, {-2255, 4680, 220}, {-2035, 4680, 550}, {-1815, 4500, -605}, {-2145, 4400, 55}, {-2365, 4400, -165}, {-1815, 4620, 825}, {-1045, 4520, 330}}},
+    {14, false, {}},
+    {15, false, {{495, 0, -1100}, {220, 0, 550}, {-275, 0, -385}, {275, 200, -110}, {-275, 0, -1045}, {275, 0, -275}, {110, 0, -1265}, {-55, 84, 385}, {-275, 0, -770}, {330, 0, 330}, {330, 0, -1265}, {165, 0, -1045}, {275, 0, -55}, {-275, 0, -165}}},
+    {16, true, {{1870, 2800, 495}, {55, 2940, 165}, {1375, 2800, -1155}, {935, 2840, -110}, {1815, 2800, -440}, {1375, 2940, -440}, {990, 2840, 330}, {1650, 2800, -825}, {1870, 2940, -715}, {550, 2840, -110}, {1540, 2800, -220}, {1760, 2800, -1155}, {1980, 2800, 220}, {1375, 2840, -825}, {715, 2840, -330}, {990, 2780, -330}, {1155, 2800, -110}, {1595, 2800, -495}, {1760, 2800, 660}}},
+    {17, false, {{0, 0, -715}, {-330, 0, 550}, {-605, 0, -1155}, {-110, 0, -1265}, {55, 84, 385}, {165, 0, -330}, {110, 0, -1045}, {-385, 80, -1265}, {-220, 0, 330}, {-55, 0, -440}, {-275, 0, -1100}, {165, 0, -550}, {-440, 0, -990}}},
+    {18, false, {{330, 0, -1320}, {110, 0, -495}, {-385, 0, -1100}, {-275, 0, -1540}, {495, 0, -990}, {110, 0, -1045}, {-55, 0, -770}, {-330, 80, -1320}, {275, 0, -660}, {-165, 0, -1155}, {495, 0, -1210}, {330, 0, -1100}, {-110, 0, -1430}, {440, 20, -1485}}},
+    {19, false, {{1320, 240, -1760}, {1595, 100, -1210}, {1760, 100, -1870}, {880, 260, -1650}, {1595, 240, -1870}, {1045, 240, -1870}, {1155, 240, -1595}}},
+    {20, false, {{1540, 100, -1210}, {1375, 240, -1870}, {1375, 240, -1595}, {1595, 240, -1760}}},
+    {21, false, {{2750, 2060, 110}, {2310, 168, 0}, {3520, 640, 330}, {3135, 640, -330}, {2860, 200, 275}, {3300, 440, 110}, {3520, 640, -330}, {3300, 440, -220}}},
+    {22, false, {}},
+    {23, false, {{1760, 2800, -1155}, {1870, 2800, -1320}}},
+    {24, false, {{-2530, 4000, 440}, {-2970, 2840, -165}, {-2255, 2840, -220}, {-2860, 2840, 440}, {-2530, 4000, 0}, {-2640, 2840, 110}, {-2915, 4000, 385}, {-3190, 2840, 165}}},
+    {25, false, {{-1430, 2800, -880}, {-1430, 2800, -1100}}},
+    {26, false, {}},
 };
+constexpr DungeonLayout ForestLayouts[] = {
+    {0, false, {{-160, 309, 335}, {110, 371, -275}, {330, 309, 770}, {-165, 309, 330}, {385, 309, 220}, {-110, 309, 715}, {110, 309, 550}, {385, 309, 550}, {110, 309, 770}}},
+    {1, false, {{110, 363, -880}, {220, 309, 440}, {110, 371, -220}, {-165, 309, 165}, {385, 309, 165}, {110, 359, 275}, {0, 309, 440}, {275, 383, -770}}},
+    {2, true, {{110, 363, -880}, {110, 468, -2915}, {1265, 193, -2035}, {-990, 203, -1980}, {165, 243, -1925}, {770, 463, -1430}, {-550, 383, -1375}, {110, 365, -165}, {-715, 208, -2640}, {935, 205, -2640}, {1375, 463, -1430}, {-1155, 383, -1430}, {-165, 313, -2420}, {385, 244, -1375}, {-385, 243, -1925}, {385, 313, -2420}, {660, 243, -1980}, {-110, 244, -1485}, {-990, 203, -2365}, {1265, 203, -2420}, {-275, 313, -1155}, {110, 243, -1155}, {385, 313, -1045}, {385, 244, -1705}, {-55, 313, -2090}, {-110, 244, -1815}, {-440, 383, -1595}, {330, 313, -2090}, {550, 313, -1540}, {-770, 223, -2420}, {990, 223, -2420}, {55, 233, -1650}, {-330, 313, -1430}, {550, 313, -1265}, {110, 377, -385}, {440, 243, -1925}, {660, 463, -1595}, {-880, 203, -2145}, {-110, 243, -1265}, {275, 383, -770}, {0, 313, -2310}}},
+    {3, false, {{660, 463, -1430}, {1980, 403, -1595}, {1320, 463, -1430}, {1760, 403, -1155}, {1980, 403, -1320}, {1760, 463, -1540}, {770, 463, -1595}}},
+    {4, false, {{-55, 467, -3300}, {0, 313, -2145}, {385, 313, -2420}, {330, 467, -3300}, {-165, 313, -2420}, {110, 467, -3410}, {165, 467, -3190}}},
+    {5, false, {{-1705, 383, -1485}, {-440, 383, -1320}, {-1155, 424, -1815}, {-1485, 383, -990}, {-990, 383, -1430}, {-550, 383, -1595}, {-1540, 383, -1265}, {-1485, 383, -1595}}},
+    {6, true, {{-605, 827, -3575}, {880, 827, -3245}, {110, 467, -2640}, {165, 467, -3520}, {55, 827, -3080}, {165, 827, -3575}, {440, 800, -2805}, {660, 827, -3630}, {-55, 800, -2695}, {-770, 827, -3245}, {-165, 827, -3355}, {330, 827, -3245}, {825, 827, -3465}, {165, 800, -2860}, {-550, 827, -3245}, {-770, 827, -3465}, {-220, 800, -2805}, {275, 800, -2695}}},
+    {7, true, {{1155, 200, -2145}, {55, 827, -3080}, {1925, 403, -3190}, {880, -236, -1760}, {935, 827, -3465}, {715, 215, -2970}, {1925, 403, -2310}, {1430, 323, -2750}, {605, 243, -1980}, {1430, 193, -1650}, {990, 204, -2585}, {2035, 403, -2750}, {220, 800, -2695}, {1540, 206, -2310}, {605, 827, -3245}, {1595, 217, -1980}, {-55, 800, -2805}, {1265, 203, -2420}, {1705, 323, -2640}, {1320, 193, -1925}, {1870, 403, -2915}, {880, 212, -2805}, {1375, 222, -2145}, {385, 827, -3245}, {880, 827, -3245}, {1870, 403, -2530}, {715, 827, -3465}, {2035, 403, -3025}}},
+    {8, true, {{220, 800, -2805}, {-2035, 503, -1815}, {-660, -236, -1760}, {-660, 215, -2970}, {-1870, 443, -3135}, {-825, 827, -3245}, {-1155, 223, -2035}, {-110, 313, -2420}, {-1540, 523, -2365}, {-1375, 203, -2805}, {-1485, 383, -1485}, {110, 468, -2915}, {-385, 243, -1925}, {-770, 223, -2420}, {-1155, 424, -1815}, {55, 827, -3135}, {-1430, 203, -2255}, {-1815, 383, -1595}, {-1100, 203, -2365}, {-880, 203, -2145}, {-385, 211, -2805}, {-1925, 523, -2090}, {-825, 203, -2695}, {-1595, 443, -3190}, {-1155, 203, -2640}, {-1815, 503, -1815}, {-935, 203, -1925}, {-1375, 220, -1980}, {55, 800, -2695}, {-935, 203, -2530}}},
+    {9, false, {{-825, -236, -1760}, {1045, -236, -1760}, {110, -236, -1760}, {550, -236, -1760}, {-275, -236, -1760}, {330, -236, -1760}}},
+    {10, false, {{55, 827, -3080}}},
+    {11, true, {{-1430, 383, -1100}, {-2090, 1263, -1705}, {-1485, 1023, -880}, {-1815, 523, -2090}, {-2255, 623, -1265}, {-1155, 424, -1815}, {-1430, 1263, -1430}, {-1815, 843, -1375}, {-1870, 383, -1540}, {-1925, 1263, -1155}, {-990, 383, -1430}, {-1760, 1263, -1540}, {-1595, 383, -1375}, {-1595, 823, -1155}, {-1815, 503, -1815}, {-2035, 1263, -1430}, {-1760, 1263, -935}, {-1925, 843, -1155}, {-1595, 523, -2035}, {-1705, 1263, -1155}, {-1980, 843, -1485}}},
+    {12, false, {}},
+    {13, false, {}},
+    {14, false, {{2145, 1093, -1705}, {1870, 1093, -935}, {2420, 1093, -1155}, {1650, 1093, -1485}, {2420, 1093, -1485}, {1650, 1093, -1155}, {2200, 1093, -935}, {1815, 1093, -1705}}},
+    {15, true, {{1925, 403, -1485}, {2090, 403, -3465}, {1485, 323, -2640}, {2145, 403, -2255}, {1650, 219, -1980}, {2035, 403, -2860}, {1650, 403, -3300}, {2310, 403, -1650}, {1870, 403, -1980}, {1870, 403, -2530}, {1925, 403, -3190}, {1760, 403, -1705}, {2145, 403, -1925}, {1705, 203, -2255}, {2145, 403, -2585}, {2145, 403, -3080}, {2145, 403, -1485}, {1870, 403, -3410}, {1870, 403, -2310}, {1870, 403, -2970}, {2035, 403, -2420}}},
+    {16, false, {}},
+    {17, false, {{165, -779, -2475}, {-55, -779, -1100}, {550, -779, -1595}, {-330, -779, -1595}, {-55, -779, -2035}, {110, -779, -1540}, {275, -779, -1210}, {-165, -779, -1375}, {165, -779, -2200}, {385, -779, -1430}, {55, -779, -1320}, {-110, -779, -1595}, {55, -779, -2640}}},
+    {18, false, {{-1925, 503, -1815}, {-1540, 523, -2365}, {-1870, 383, -1485}, {-1540, 523, -2035}, {-1980, 503, -2090}}},
+    {19, false, {{-1760, 1263, -1540}, {-1925, 443, -3520}, {-1045, 1228, -3245}, {-1650, 523, -2915}, {-1595, 443, -3300}, {-2090, 1263, -1705}, {-1430, 1263, -1705}, {-1925, 443, -3135}, {-1980, 1263, -1485}, {-1540, 1263, -1485}, {-1650, 443, -3520}, {-1210, 1228, -3355}, {-1705, 443, -3135}}},
+    {20, false, {{1320, 1228, -3245}, {2310, 1093, -1540}, {1650, 1093, -1705}, {2145, 1093, -1705}}},
+    {21, false, {{-1760, 443, -3300}, {-1595, 443, -3520}, {-1925, 443, -3135}}},
+    {22, false, {}},
+};
+
+// Successive sets of up to sixteen posts can overlap in spacious rooms.
+constexpr int OpensAt(int index, int areaSize, bool spacious) {
+    for (int level = 1; level <= EEE::MaxDifficulty; ++level) {
+        const int count = spacious ? EEE::ResidentsAtDifficulty(level) : level;
+        const int maximum = spacious ? EEE::ResidentsPerEngagement : EEE::MaxDifficulty;
+        const int scaled = areaSize < maximum ? (count * areaSize + maximum - 1) / maximum : count;
+        if (index < scaled) return level;
+    }
+    return EEE::MaxDifficulty;
+}
+
+template <size_t N, size_t M>
+constexpr std::array<DungeonRoom, N> MakeDungeonRooms(const DungeonLayout (&layouts)[N],
+                                                       const char* name, const int (&palette)[M],
+                                                       bool fire) {
+    std::array<DungeonRoom, N> rooms{};
+    for (size_t i = 0; i < N; ++i) {
+        const auto& layout = layouts[i];
+        auto& room = rooms[i];
+        room.room = layout.room;
+        room.themed = true;
+        int available = 0;
+        for (const auto& point : layout.floors) {
+            if (point.x != 0 || point.y != 0 || point.z != 0) ++available;
+        }
+        int areaSize = layout.spacious ? 16 : available;
+        for (int j = 0; j < available; ++j) {
+            const auto& point = layout.floors[j];
+            const int rank = j % areaSize;
+            const int area = j / areaSize;
+            const int actualAreaSize = std::min(areaSize, available - area * areaSize);
+            int variant = palette[(rank + area * 3) % M];
+            if (j == 0 && layout.room == 0) {
+                variant = fire ? 51 : 39;
+            }
+            const int level = layout.spacious && area > 0
+                ? std::min(EEE::MaxDifficulty, OpensAt(rank, actualAreaSize, true) + 3 * area)
+                : OpensAt(rank, actualAreaSize, layout.spacious);
+            room.posts[j] = {{name, point.x, point.y, point.z, 0, variant, layout.room, 43},
+                             {static_cast<s16>(point.x + 85), point.y, point.z}, level, false};
+        }
+    }
+    return rooms;
+}
+constexpr int FirePalette[] = {51, 16, 54, 16, 37, 16, 54};
+constexpr int ForestPalette[] = {39, 34, 51, 34, 37, 39, 34};
+constexpr auto FireRooms = MakeDungeonRooms(FireLayouts, "Fire Temple", FirePalette, true);
+constexpr auto ForestRooms = MakeDungeonRooms(ForestLayouts, "Forest Temple", ForestPalette, false);
+static_assert(FireRooms.size() == 27 && ForestRooms.size() == 23);
+
 constexpr DungeonRoom IceRooms[] = {
     {1, {ACTOR_EN_FZ, -1, -1},
      {{{"Ice Cavern Freezard room", 230, -10, 1045, 0, 57, 1, 60}},
@@ -306,11 +378,11 @@ constexpr DungeonRoom IceRooms[] = {
 };
 constexpr DungeonRoom TombRooms[] = {
     {1, {ACTOR_EN_RD, -1, -1},
-     {{{"Royal Tomb crypt", -5, 0, 665, 0, 51, 1, 60}, {-260, 0, -40}}}},
+     {{{"Royal Tomb crypt", -5, 0, 665, 0, 51, 1, 60}, {-240, 0, 130}}}},
 };
 template <size_t Size>
 constexpr bool ValidDungeonRooms(const DungeonRoom (&rooms)[Size], int dedicatedRoom = -1) {
-    if (Size * DungeonRoomSlots > EEE::MaxFieldResidents) return false;
+    
     for (size_t index = 0; index < Size; ++index) {
         const auto& room = rooms[index];
         if (room.room == dedicatedRoom || (index > 0 && room.room <= rooms[index - 1].room) ||
@@ -325,8 +397,6 @@ constexpr bool ValidDungeonRooms(const DungeonRoom (&rooms)[Size], int dedicated
     }
     return true;
 }
-static_assert(ValidDungeonRooms(FireRooms, FireTempleTorchSlugRoom) && FireRooms[0].room > 0);
-static_assert(ValidDungeonRooms(ForestRooms, ForestChestRoom) && ForestRooms[0].room == 0);
 static_assert(ValidDungeonRooms(IceRooms) && IceRooms[0].posts[1].minDensity == 2);
 static_assert(ValidDungeonRooms(TombRooms) && TombRooms[0].posts[1].site.variant < 0);
 
@@ -365,9 +435,9 @@ constexpr ResidentRegion ResidentRegions[] = {
     {SCENE_OUTSIDE_GANONS_CASTLE, 0, "Ganon's Castle Exterior", "GanonsCastleExterior", EEE::CastleBoss, 0,
      false, 3000.0f, false, EEE::CastleBoss, 2},
     {SCENE_FIRE_TEMPLE, -1, "Fire Temple", "FireTemple", nullptr, 0,
-     false, 1100.0f, true, nullptr, 0, FireRooms, std::size(FireRooms)},
+     false, 2200.0f, true, nullptr, 0, FireRooms.data(), std::size(FireRooms)},
     {SCENE_FOREST_TEMPLE, -1, "Forest Temple", "ForestTemple", nullptr, 0,
-     false, 1100.0f, true, nullptr, 0, ForestRooms, std::size(ForestRooms)},
+     false, 2200.0f, true, nullptr, 0, ForestRooms.data(), std::size(ForestRooms)},
     {SCENE_ICE_CAVERN, -1, "Ice Cavern", "IceCavern", nullptr, 0,
      false, 1000.0f, true, nullptr, 0, IceRooms, std::size(IceRooms)},
     {SCENE_ROYAL_FAMILYS_TOMB, -1, "Royal Family's Tomb", "RoyalTomb", nullptr, 0,
@@ -511,30 +581,6 @@ unsigned long long Configuration(const ResidentRegion& region) {
 
 EEE::VisitBudget budget;
 
-struct TrackedStalfos {
-    EEE::DungeonStalfos visit;
-    Actor* actor = nullptr;
-};
-TrackedStalfos lobbyStalfos;
-
-struct GateTrial {
-    TrackedStalfos stalfos;
-    int shutterIndex = -1;
-    int previousState = -1;
-};
-GateTrial gateTrial;
-
-struct ChestTrial {
-    Actor* extra = nullptr;
-    int attempts = 0;
-    int cooldown = 0;
-    int previousState = -1;
-    bool spawned = false;
-};
-ChestTrial chestTrial;
-TrackedStalfos* const dungeonStalfos[] = {&lobbyStalfos, &gateTrial.stalfos};
-
-
 int visitScene = -1;
 bool sceneLeaving = false;
 
@@ -590,9 +636,6 @@ void ResetVisit() {
     for (auto& guay : regionalGuays) {
         guay = {};
     }
-    lobbyStalfos = {};
-    gateTrial = {};
-    chestTrial = {};
 }
 
 bool GroundAt(PlayState* play, float x, float z, float referenceY, float& result, bool dungeonPost = false) {
@@ -896,15 +939,16 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
     const bool custom = mode == Mode::CustomPresets;
     const bool dungeon = region.dungeon();
     const int groups = dungeon ? region.roomCount : region.groups;
+    if (dungeon) fieldVisit.members.resize(groups * DungeonRoomSlots);
     for (int group = 0; group < groups; ++group) {
         int distribution[std::size(EEE::Catalog)]{};
         int fighters = 0;
         int fighterAllowance = 0;
         const int slots = dungeon ? DungeonRoomSlots : RegionSlots(region, fieldVisit.difficulty);
         for (int index = 0; index < slots; ++index) {
-            const int post = EEE::ResidentSlot(index, region.compact);
+            const int post = dungeon ? index : EEE::ResidentSlot(index, region.compact);
             fighterAllowance += EEE::FighterSlot(post);
-            const int slot = group * (dungeon ? DungeonRoomSlots : EEE::ResidentsPerEngagement) + post;
+            const int slot = group * (dungeon ? DungeonRoomSlots : EEE::ResidentsPerEngagement) + (dungeon ? index : post);
             const DungeonPost* dungeonPost = dungeon ? &region.rooms[group].posts[index] : nullptr;
             const auto& site = dungeon ? dungeonPost->site : region.sites[slot];
             if (site.variant < 0 || (dungeon && fieldVisit.difficulty < dungeonPost->minDensity)) continue;
@@ -921,10 +965,21 @@ void PrepareFieldVisit(PlayState* play, const ResidentRegion& region, Mode mode)
                         }))) continue;
                 if (selected < 0 || distribution[variant] < distribution[selected]) selected = variant;
             }
+            if (dungeon && region.rooms[group].themed && !custom) {
+                const auto& palette = region.scene == SCENE_FIRE_TEMPLE ? FirePalette : ForestPalette;
+                s16 height;
+                if (!FitsResidentPost(region, site, CatalogVariant(selected), height, dungeonPost)) {
+                    selected = -1;
+                    for (int pick : palette) {
+                        if (FitsResidentPost(region, site, CatalogVariant(pick), height, dungeonPost) &&
+                            (selected < 0 || distribution[pick] < distribution[selected])) selected = pick;
+                    }
+                }
+            }
             if (selected < 0) continue;
             plan(slot, site, selected, false, dungeonPost);
             if (!fieldVisit.members[slot].site) continue;
-            fieldVisit.members[slot].engagement = dungeon ? 0 : group;
+            fieldVisit.members[slot].engagement = dungeon ? index / EEE::ResidentsPerEngagement : group;
             ++distribution[selected];
             fighters += EEE::IsFighter(selected);
             ++fieldVisit.count;
@@ -980,7 +1035,8 @@ bool FieldCapacity(PlayState* play, const FieldMember& member, const Vec3f& orig
         }
     }
     return total + EEE::ActorCost(member.variantIndex) < 180 &&
-           play->actorCtx.actorLists[ACTORCAT_ENEMY].length < 42 && nearby < 28 &&
+           play->actorCtx.actorLists[ACTORCAT_ENEMY].length < (member.dungeonPost ? 65 : 42) &&
+           nearby < (member.dungeonPost ? 48 : 28) &&
            (!sword(member.variant.actor) || swords < 20) &&
            play->colChkCtx.colATCount < 45 && play->colChkCtx.colACCount < 55 &&
            play->colChkCtx.colOCCount < 45;
@@ -1037,7 +1093,7 @@ bool ResidentSiteClear(PlayState* play, const FieldMember& member, Vec3f& pos, i
 }
 
 int ResidentSlotId(const FieldMember& member) {
-    return static_cast<int>(&member - fieldVisit.members);
+    return static_cast<int>(&member - fieldVisit.members.data());
 }
 
 Vec3f ResidentPost(const FieldMember& member) {
@@ -1052,7 +1108,15 @@ bool FindSpawnPoint(PlayState* play, FieldMember& member, Vec3f& pos, const Dung
         const Vec3f& player = GET_PLAYER(play)->actor.world.pos;
         const auto check = [&](Vec3f& point) -> const char* {
             if (DistanceXZSquared(player, point) < 145.0f * 145.0f) return "too close to Link";
-            return ResidentSiteRejection(play, member, point, 0, true);
+            if (const auto* rejected = ResidentSiteRejection(play, member, point, 0, true)) return rejected;
+            if (room->themed) {
+                Vec3f eye = player;
+                eye.y += 55.0f;
+                Vec3f body = point;
+                body.y += 48.0f;
+                if (!ClearSegment(play, eye, body)) return "spawn has no open approach from this side of room";
+            }
+            return nullptr;
         };
         // A return rechecks the authored ground rather than stacking flight height on a previously used spawn.
         pos = ResidentPost(member);
@@ -1147,32 +1211,31 @@ void CheckResident(FieldMember& member, PlayState* play) {
     }
 }
 
-bool DungeonNativesPresent(PlayState* play, const DungeonRoom& room) {
-    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; actor; actor = actor->next) {
-        if (actor->room == room.room && actor->init == nullptr && actor->update &&
-            actor->colChkInfo.health > 0 && !FindResident(actor) &&
-            std::find(std::begin(room.nativeEnemies), std::end(room.nativeEnemies), actor->id) !=
-                std::end(room.nativeEnemies)) return true;
-    }
-    return false;
+bool RoomDependsOnClear(int scene, int room) {
+    return (scene == SCENE_FIRE_TEMPLE && (room == FireTempleTorchSlugRoom || room == 3 || room == 24)) ||
+           (scene == SCENE_FOREST_TEMPLE && (room == ForestChestRoom || room == 10 || room == 18 || room == 21));
 }
 
 void UpdateField(PlayState* play, const ResidentRegion& region, Mode mode) {
     Player* player = GET_PLAYER(play);
     if (player == nullptr || play->csCtx.state != CS_STATE_IDLE ||
-        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, play->roomCtx.curRoom.num)) {
+        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0) {
         return;
     }
     const auto* dungeonRoom = DungeonRoomFor(region, play->roomCtx.curRoom.num);
-    if (dungeonRoom && (Flags_GetTempClear(play, dungeonRoom->room) ||
-                        play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF)) return;
+    if (!dungeonRoom && Flags_GetClear(play, play->roomCtx.curRoom.num)) return;
+    if (dungeonRoom && !dungeonRoom->themed && Flags_GetClear(play, dungeonRoom->room)) return;
+    if (dungeonRoom && (                        play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF)) return;
     if (!fieldVisit.prepared) {
         PrepareFieldVisit(play, region, mode);
     }
     const Vec3f origin = player->actor.world.pos;
-    const bool canStartDungeonEnemies = !dungeonRoom || DungeonNativesPresent(play, *dungeonRoom);
+    const bool clearDependent = dungeonRoom && RoomDependsOnClear(region.scene, dungeonRoom->room) &&
+                                !Flags_GetClear(play, dungeonRoom->room);
+    const bool canStartDungeonEnemies = !dungeonRoom || (!clearDependent && dungeonRoom->themed) ||
+                                       !Flags_GetTempClear(play, dungeonRoom->room);
     const bool mounted = (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0;
-    FieldMember* candidates[EEE::MaxFieldResidents + EEE::MaxFieldBosses]{};
+    FieldMember* candidates[EEE::MaxActiveLimit + EEE::MaxFieldResidents + EEE::MaxFieldBosses]{};
     int count = 0;
     for (auto& member : fieldVisit.members) {
         if (member.site == nullptr || member.scene != play->sceneNum || member.room != play->roomCtx.curRoom.num ||
@@ -1212,8 +1275,9 @@ void UpdateField(PlayState* play, const ResidentRegion& region, Mode mode) {
         const float minimum = dungeonRoom ? 145.0f : 320.0f;
         if (dist > radius * radius || (!checkedPost && dist < minimum * minimum)) continue;
         if (checkedPost && (!(player->actor.bgCheckFlags & 1) ||
-                            std::fabs(origin.y - member.site->y) > 125.0f)) continue;
-        if ((member.site->footprint < 65 || member.resumeChase) && std::fabs(origin.y - member.assigned.y) > 290.0f) continue;
+                            std::fabs(origin.y - member.site->y) > (dungeonRoom->themed ? 340.0f : 125.0f))) continue;
+        if ((!dungeonRoom || !dungeonRoom->themed) && (member.site->footprint < 65 || member.resumeChase) &&
+            std::fabs(origin.y - member.assigned.y) > 290.0f) continue;
         if (!region.dungeon() && !member.returnSpawn && fieldVisit.frames > 8 && dist < 900.0f * 900.0f) {
             Vec3f target = member.assigned;
             target.y += 40.0f;
@@ -1347,7 +1411,7 @@ void PursuitFrame(PlayState* play, const ResidentRegion& region) {
         }
         const float leash = member.commander ? 3800.0f : region.chaseLimit;
         const float playerFromPost = DistanceXZSquared(post, player->actor.world.pos);
-        const bool tracksElevation = !region.dungeon() && !member.commander &&
+        const bool tracksElevation = !member.commander &&
             playerFromPost <= leash * leash && Walking(actor->id, member.variant.params);
         const bool groundedPlayer = (player->actor.bgCheckFlags & 1) && player->actor.floorHeight > BGCHECK_Y_MIN;
         if (!tracksElevation) {
@@ -1359,7 +1423,7 @@ void PursuitFrame(PlayState* play, const ResidentRegion& region) {
                 member.offPostFrames = 0;
             }
         }
-        if (!region.dungeon() && play->csCtx.state == CS_STATE_IDLE && playerFromPost <= leash * leash &&
+        if (play->csCtx.state == CS_STATE_IDLE && playerFromPost <= leash * leash &&
             TryTerrainRecovery(play, region, member, *player, submerged)) continue;
         if (member.alerted && (playerFromPost > leash * leash ||
             (member.strandedFrames == 0 && member.offPostFrames == 0 && DistanceXZSquared(post, actor->world.pos) > leash * leash))) {
@@ -1370,7 +1434,7 @@ void PursuitFrame(PlayState* play, const ResidentRegion& region) {
             member.vaultFrame = 0;
             actor->home.pos = member.initialHome;
         }
-        if (member.returning && playerFromPost < 1400.0f * 1400.0f) member.returning = false;
+        if (member.returning && playerFromPost < (region.dungeon() ? 650.0f * 650.0f : 1400.0f * 1400.0f)) member.returning = false;
         const bool away = playerFromPost > 4500.0f * 4500.0f && actor->xzDistToPlayer > 1600.0f;
         if (member.alerted || actor->isDrawn || player->focusActor == actor || !away) continue;
         // Release the whole assembly after it is out of view. The slot retains its variant and health.
@@ -1403,7 +1467,7 @@ void PreparePursuer(Actor* actor, PlayState* play) {
     auto* member = FindResident(actor);
     if (member == nullptr || member->actor != actor || member->defeated || actor->init != nullptr ||
         actor->colChkInfo.health == 0) return;
-    if (member->dungeonPost != nullptr || member->returning || member->room != play->roomCtx.curRoom.num) return;
+    if (member->returning || member->room != play->roomCtx.curRoom.num || play->csCtx.state != CS_STATE_IDLE) return;
     if (!member->alerted && Mobile(*member)) {
         Vec3f eye = actor->world.pos;
         Vec3f target = GET_PLAYER(play)->actor.world.pos;
@@ -1742,7 +1806,7 @@ bool TryAdaptiveJump(PlayState* play, Actor* actor, FieldMember& member, Vec3f t
 s32 MovePursuer(Actor* actor) {
     PlayState* play = gPlayState;
     auto* member = FindResident(actor);
-    if (!play || !member || member->actor != actor || member->dungeonPost != nullptr || member->room != play->roomCtx.curRoom.num) return false;
+    if (!play || !member || member->actor != actor || member->room != play->roomCtx.curRoom.num || play->csCtx.state != CS_STATE_IDLE) return false;
     const Player* player = GET_PLAYER(play);
     if ((!member->alerted && !member->returning) || member->defeated || actor->colChkInfo.health == 0 ||
         actor->colorFilterTimer != 0 || actor->init != nullptr || play->transitionTrigger != TRANS_TRIGGER_OFF ||
@@ -1895,167 +1959,6 @@ s32 MovePursuer(Actor* actor) {
     return route.onBridge || route.holdsAtGoal || (route.jump && !wet);
 }
 
-DoorShutter* FindClearShutter(PlayState* play, int shutterIndex) {
-    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_DOOR].head; actor; actor = actor->next) {
-        if (actor->id != ACTOR_DOOR_SHUTTER || actor->room != play->roomCtx.curRoom.num ||
-            actor->init != nullptr || actor->update == nullptr) {
-            continue;
-        }
-        auto* door = reinterpret_cast<DoorShutter*>(actor);
-        const int index = static_cast<u16>(actor->params) >> 10;
-        if (shutterIndex < 0 ? door->actionFunc == DoorShutter_WaitClear : index == shutterIndex) {
-            return door;
-        }
-    }
-    return nullptr;
-}
-
-void UpdateGateTrial(PlayState* play, bool armed) {
-    const int room = play->roomCtx.curRoom.num;
-    if (room != FireTempleTorchSlugRoom || play->roomCtx.status != 0) {
-        return;
-    }
-
-    const bool clear = Flags_GetClear(play, room);
-    const bool tempClear = Flags_GetTempClear(play, room);
-    int nativeCount = 0;
-    bool expectedEnemies = true;
-    bool extraAlive = false;
-    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; actor; actor = actor->next) {
-        if (actor->room != room || actor->update == nullptr) {
-            continue;
-        }
-        if (actor == gateTrial.stalfos.actor && actor->id == ACTOR_EN_TEST) {
-            extraAlive = true;
-            continue;
-        }
-        ++nativeCount;
-        expectedEnemies = expectedEnemies && (actor->id == ACTOR_EN_BW || actor->id == ACTOR_EN_FIREFLY);
-    }
-
-    if (gateTrial.shutterIndex < 0) {
-        if (!armed || clear || tempClear || nativeCount == 0 || !expectedEnemies) {
-            return;
-        }
-        const auto* waiting = FindClearShutter(play, -1);
-        if (waiting == nullptr) {
-            return;
-        }
-        gateTrial.shutterIndex = static_cast<u16>(waiting->dyna.actor.params) >> 10;
-        SPDLOG_INFO("[EEE gate] Trial started in Fire Temple room {}", room);
-    }
-
-    const auto* door = FindClearShutter(play, gateTrial.shutterIndex);
-    const int shutter = door == nullptr ? -1 : (door->barsClosedAmount > 0.0f ? 1 : 0);
-    const int state = nativeCount * 32 + (extraAlive ? 16 : 0) + (tempClear ? 8 : 0) + (clear ? 4 : 0) + shutter + 1;
-    if (state != gateTrial.previousState) {
-        gateTrial.previousState = state;
-        SPDLOG_INFO("[EEE gate] room={} native={} extra={} temp_clear={} permanent_clear={} shutter={}",
-                    room, nativeCount, extraAlive, tempClear, clear,
-                    shutter < 0 ? "unobserved" : (shutter ? "barred" : "unbarred"));
-    }
-
-    Player* player = GET_PLAYER(play);
-    if (!armed || clear || tempClear || nativeCount == 0 ||
-        play->csCtx.state != CS_STATE_IDLE || (player->actor.bgCheckFlags & 1) == 0 ||
-        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0) {
-        return;
-    }
-    if (!CanAddEnemy(play)) {
-        return;
-    }
-    gateTrial.stalfos.visit.Tick([&](EEE::SpawnSlot, int attempt) {
-        Vec3f pos{};
-        if (!FindPosition(play, player->actor.world.pos, attempt, pos, 0.66f)) {
-            if (gateTrial.stalfos.visit.Attempts() == EEE::VisitBudget::MaxAttempts) {
-                SPDLOG_WARN("[EEE gate] Placement attempts exhausted in room {}", room);
-            }
-            return false;
-        }
-        gateTrial.stalfos.actor = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_TEST, pos.x, pos.y, pos.z, 0, 0, 0, 2);
-        if (gateTrial.stalfos.actor != nullptr) {
-            SPDLOG_INFO("[EEE gate] Extra Stalfos spawned in room {}", room);
-        } else {
-            SPDLOG_WARN("[EEE gate] Actor spawn declined in room {} (attempt {})", room, attempt + 1);
-        }
-        return gateTrial.stalfos.actor != nullptr;
-    });
-}
-
-void UpdateForestChestTrial(PlayState* play, bool enabled) {
-    if (!enabled && !chestTrial.spawned) {
-        return;
-    }
-
-    const EnBox* chest = nullptr;
-    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_CHEST].head; actor; actor = actor->next) {
-        if (actor->id == ACTOR_EN_BOX && actor->room == ForestChestRoom && actor->init == nullptr &&
-            (static_cast<u16>(actor->params) >> 12) == ENBOX_TYPE_ROOM_CLEAR_SMALL &&
-            (actor->params & 0x1F) == ForestChestFlag) {
-            chest = reinterpret_cast<EnBox*>(actor);
-            break;
-        }
-    }
-    if (chest == nullptr) {
-        return;
-    }
-
-    int natives = 0;
-    bool expectedEnemies = true;
-    bool extraAlive = false;
-    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; actor; actor = actor->next) {
-        if (actor->room != ForestChestRoom || actor->update == nullptr) {
-            continue;
-        }
-        if (actor == chestTrial.extra) {
-            extraAlive = true;
-        } else {
-            ++natives;
-            expectedEnemies = expectedEnemies && actor->id == ACTOR_EN_TEST;
-        }
-    }
-
-    const bool tempClear = Flags_GetTempClear(play, ForestChestRoom);
-    const bool clear = Flags_GetClear(play, ForestChestRoom);
-    const bool visible = chest->alpha > 0;
-    const bool collected = Flags_GetTreasure(play, ForestChestFlag);
-    const int state = natives * 32 + extraAlive * 16 + tempClear * 8 + clear * 4 + visible * 2 + collected;
-    if (state != chestTrial.previousState) {
-        chestTrial.previousState = state;
-        SPDLOG_INFO("[EEE chest] room={} native={} extra={} temp_clear={} permanent_clear={} visible={} collected={}",
-                    ForestChestRoom, natives, extraAlive, tempClear, clear, visible, collected);
-    }
-
-    Player* player = GET_PLAYER(play);
-    if (!enabled || chestTrial.spawned || clear || tempClear || collected || !expectedEnemies || natives == 0 ||
-        play->csCtx.state != CS_STATE_IDLE || (player->actor.bgCheckFlags & 1) == 0 ||
-        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 ||
-        chestTrial.attempts >= EEE::VisitBudget::MaxAttempts || !CanAddEnemy(play)) {
-        return;
-    }
-    if (chestTrial.cooldown > 0) {
-        --chestTrial.cooldown;
-        return;
-    }
-    const int attempt = chestTrial.attempts++;
-    Vec3f pos{};
-    // Search a different distance on each pass through the eight directions.
-    constexpr float scales[] = {0.66f, 1.0f, 0.5f};
-    if (FindPosition(play, player->actor.world.pos, attempt, pos, scales[attempt / 8])) {
-        // Match the native pair's Stalfos variant, including its miniboss music handling.
-        chestTrial.extra = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_TEST, pos.x, pos.y, pos.z, 0, 0, 0, -1);
-        chestTrial.spawned = chestTrial.extra != nullptr;
-        if (chestTrial.spawned) {
-            SPDLOG_INFO("[EEE chest] Extra Stalfos spawned while {} native Stalfos remained", natives);
-            return;
-        }
-    }
-    chestTrial.cooldown = 8;
-    if (chestTrial.attempts == EEE::VisitBudget::MaxAttempts) {
-        SPDLOG_WARN("[EEE chest] No valid spawn after {} attempts", chestTrial.attempts);
-    }
-}
-
 bool StandardEncounterAllowed(PlayState* play) {
     return LINK_IS_ADULT && !IS_RANDO && gSaveContext.sceneSetupIndex < 4 &&
            play->transitionTrigger == TRANS_TRIGGER_OFF && play->transitionMode == TRANS_MODE_OFF &&
@@ -2063,7 +1966,80 @@ bool StandardEncounterAllowed(PlayState* play) {
            !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemySizes"), 0);
 }
 
+#ifdef _WIN32
+// Use SDL's relative mode while EEE gameplay has focus and mouse aiming is off.
+// SDL releases the OS grab on focus loss. Let the port own capture in its menus
+// and whenever the player enables mouse aiming.
+bool eeeOwnsCursor = false;
+std::atomic<unsigned> eeeMouseMotions{0};
+std::atomic<unsigned> eeeMouseClicks{0};
+std::atomic<unsigned> eeeControllerPresses{0};
+
+int SDLCALL ObserveEEEInput(void*, SDL_Event* event) {
+    if (event->type == SDL_MOUSEMOTION) ++eeeMouseMotions;
+    if (event->type == SDL_MOUSEBUTTONDOWN) ++eeeMouseClicks;
+    if (event->type == SDL_CONTROLLERBUTTONDOWN) ++eeeControllerPresses;
+    return 1;
+}
+
+void ReleaseEEECursor() {
+    if (eeeOwnsCursor) {
+        SDL_SetRelativeMouseMode(SDL_FALSE);
+        eeeOwnsCursor = false;
+    }
+}
+
+void UpdateEEECursor() {
+    static bool watching = false;
+    if (!watching && SDL_WasInit(SDL_INIT_VIDEO)) {
+        SDL_AddEventWatch(ObserveEEEInput, nullptr);
+        watching = true;
+    }
+    static bool hadFocus = false;
+    static bool attemptedCapture = false;
+    const auto gui = Ship::Context::GetInstance()->GetWindow()->GetGui();
+    const bool focused = SDL_GetKeyboardFocus() != nullptr;
+    if (focused != hadFocus) {
+        SPDLOG_INFO("[EEE input] focus={} relative={} motion_events={} button_events={} controller_presses={}",
+                    focused, SDL_GetRelativeMouseMode() == SDL_TRUE, eeeMouseMotions.exchange(0),
+                    eeeMouseClicks.exchange(0), eeeControllerPresses.exchange(0));
+        hadFocus = focused;
+    }
+    const bool shouldCapture = focused && gPlayState != nullptr && !gui->GetMenuOrMenubarVisible() &&
+                               ConfiguredMode() != Mode::Disabled &&
+                               CVarGetInteger(CVAR_ENHANCEMENT("ExpandedEnemyEncounters.ConfineCursor"), 1) &&
+                               !CVarGetInteger(CVAR_SETTING("EnableMouse"), 0);
+    static unsigned nextReport = 0;
+    const unsigned now = SDL_GetTicks();
+    if (focused && shouldCapture && SDL_TICKS_PASSED(now, nextReport)) {
+        nextReport = now + 5000;
+        const unsigned motion = eeeMouseMotions.exchange(0);
+        const unsigned clicks = eeeMouseClicks.exchange(0);
+        const unsigned presses = eeeControllerPresses.exchange(0);
+        if (motion || clicks) {
+            SPDLOG_INFO("[EEE input] gameplay motion_events={} button_events={} controller_presses={} relative={}",
+                        motion, clicks, presses, SDL_GetRelativeMouseMode() == SDL_TRUE);
+        }
+    }
+    if (!shouldCapture) {
+        ReleaseEEECursor();
+        attemptedCapture = false;
+    } else if (!attemptedCapture && SDL_GetRelativeMouseMode() == SDL_FALSE) {
+        attemptedCapture = true;
+        eeeOwnsCursor = SDL_SetRelativeMouseMode(SDL_TRUE) == 0;
+        if (eeeOwnsCursor) {
+            SPDLOG_INFO("[EEE input] Relative mouse capture enabled for gameplay");
+        } else {
+            SPDLOG_WARN("[EEE input] Relative mouse capture failed: {}", SDL_GetError());
+        }
+    }
+}
+#endif
+
 void Update() {
+#ifdef _WIN32
+    UpdateEEECursor();
+#endif
     MigrateCustomRoster();
     if (!GameInteractor::CanSpawnActor()) {
         return;
@@ -2088,10 +2064,10 @@ void Update() {
         for(const auto& m:fieldVisit.members) if(m.actor && m.alerted && !m.defeated &&
             m.actor->xzDistToPlayer<1400.0f) fighting=true;
         if(fighting || play->transitionTrigger!=TRANS_TRIGGER_OFF || play->transitionMode!=TRANS_MODE_OFF) return;
-        bool defeated[EEE::MaxFieldResidents+EEE::MaxFieldBosses]{};
-        int health[EEE::MaxFieldResidents+EEE::MaxFieldBosses];
-        int variants[EEE::MaxFieldResidents+EEE::MaxFieldBosses];
-        for(int i=0;i<EEE::MaxFieldResidents+EEE::MaxFieldBosses;++i) {
+        const size_t oldSize = fieldVisit.members.size();
+        std::vector<bool> defeated(oldSize);
+        std::vector<int> health(oldSize), variants(oldSize);
+        for(size_t i=0;i<oldSize;++i) {
             auto& m=fieldVisit.members[i]; defeated[i]=m.defeated;
             health[i]=m.actor && m.spawned ? m.actor->colChkInfo.health : m.savedHealth;
             variants[i]=m.variantIndex;
@@ -2102,14 +2078,15 @@ void Update() {
         fieldVisit=FieldVisit{};
         if(ConfiguredMode()!=Mode::Disabled) {
             PrepareFieldVisit(play, *region, ConfiguredMode());
-            for(int i=0;i<EEE::MaxFieldResidents+EEE::MaxFieldBosses;++i) {
+            for(size_t i=0;i<std::min(oldSize,fieldVisit.members.size());++i) {
                 fieldVisit.members[i].defeated=defeated[i];
                 if(variants[i]==fieldVisit.members[i].variantIndex) fieldVisit.members[i].savedHealth=health[i];
             }
         } else {
             fieldVisit.prepared = true;
             fieldVisit.configuration = Configuration(*region);
-            for (int i = 0; i < EEE::MaxFieldResidents + EEE::MaxFieldBosses; ++i) {
+            fieldVisit.members.resize(oldSize);
+            for (size_t i = 0; i < oldSize; ++i) {
                 fieldVisit.members[i].defeated = defeated[i];
                 fieldVisit.members[i].variantIndex = variants[i];
                 fieldVisit.members[i].savedHealth = health[i];
@@ -2119,15 +2096,27 @@ void Update() {
     }
     const int room = play->roomCtx.curRoom.num;
     const Mode mode = ConfiguredMode();
-    // Unfinished clear-gated encounters reset with their vanilla group on room exit.
-    if (play->sceneNum == SCENE_FIRE_TEMPLE && gateTrial.shutterIndex >= 0 && room != FireTempleTorchSlugRoom &&
-        !Flags_GetClear(play, FireTempleTorchSlugRoom)) {
-        gateTrial = {};
-        SPDLOG_INFO("[EEE gate] Unfinished Fire Temple encounter reset on room exit");
-    }
-    if (play->sceneNum == SCENE_FOREST_TEMPLE && room != ForestChestRoom &&
-        !Flags_GetClear(play, ForestChestRoom)) {
-        chestTrial = {};
+    if (region && region->dungeon() && room != fieldVisit.lastDungeonRoom) {
+        const int previous = fieldVisit.lastDungeonRoom;
+        if (previous >= 0 && RoomDependsOnClear(region->scene, previous) && !Flags_GetClear(play, previous)) {
+            for (auto& member : fieldVisit.members) {
+                if (!member.site || member.room != previous) continue;
+                if (member.actor && !member.unloading) ReleaseResidentToPost(member, ResidentPost(member), 0);
+                member.defeated = false;
+                member.retired = false;
+                member.savedHealth = -1;
+                member.unexpectedRemovals = 0;
+                member.attempts = 0;
+            }
+        }
+        fieldVisit.lastDungeonRoom = room;
+        const auto* profile = DungeonRoomFor(*region, room);
+        int posts = 0;
+        if (profile) for (const auto& post : profile->posts) {
+            posts += post.site.variant >= 0 && post.minDensity <= EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5));
+        }
+        SPDLOG_INFO("[EEE dungeon] scene={} room={} level={} target={} active_budget={}", region->scene,
+                    room, EEE::DifficultyLevel(CVarGetInteger(DensitySetting, 5)), posts, ConfiguredActiveLimit());
     }
 
     if (region && RegionAllowsRoom(*region, room)) {
@@ -2135,111 +2124,7 @@ void Update() {
             (!region->dungeon() || !ResourceMgr_IsSceneMasterQuest(play->sceneNum))) UpdateField(play, *region, mode);
         return;
     }
-    if (region && !region->dungeon()) return;
 
-    const Encounter* encounter = nullptr;
-    for (const auto& candidate : Encounters) {
-        if (candidate.scene == play->sceneNum && candidate.room == room) {
-            encounter = &candidate;
-            break;
-        }
-    }
-    if (encounter == nullptr || !StandardEncounterAllowed(play) ||
-        (encounter->kind != EncounterKind::Overworld && ResourceMgr_IsSceneMasterQuest(play->sceneNum))) {
-        return;
-    }
-
-    const bool enabled = mode != Mode::Disabled;
-    const int density = CVarGetInteger(DensitySetting, 1);
-    const int primary = EEE::CountAtDensity(enabled, density, encounter->primary.cap);
-    const int secondary = EEE::CountAtDensity(enabled, density, encounter->secondary.cap);
-    if (encounter->kind == EncounterKind::ClearShutter) {
-        UpdateGateTrial(play, primary > 0);
-        return;
-    }
-    if (encounter->kind == EncounterKind::ClearChest) {
-        UpdateForestChestTrial(play, primary > 0);
-        return;
-    }
-    if (primary == 0 && secondary == 0) {
-        return;
-    }
-
-    Player* player = GET_PLAYER(play);
-    if (player == nullptr || play->csCtx.state != CS_STATE_IDLE ||
-        (player->stateFlags1 & PLAYER_STATE1_DEAD) != 0 || Flags_GetClear(play, room) || !CanAddEnemy(play)) {
-        return;
-    }
-    const bool regional = encounter->kind == EncounterKind::Overworld && play->sceneNum != SCENE_LAKE_HYLIA;
-    const bool atFireTemple = encounter->kind == EncounterKind::DungeonLobby;
-    const Actor& anchor = player->actor;
-    if ((player->stateFlags1 & PLAYER_STATE1_ON_HORSE) != 0 || (anchor.bgCheckFlags & 1) == 0) {
-        return;
-    }
-    float groundY;
-    const Vec3f& origin = anchor.world.pos;
-    if (!GroundAt(play, origin.x, origin.z, origin.y, groundY)) {
-        return;
-    }
-
-    const auto trySpawn = [&](EEE::SpawnSlot slot, int attempt) {
-        const auto& definition = slot == EEE::SpawnSlot::Primary ? encounter->primary : encounter->secondary;
-        const EnemyVariant& variant = *definition.variant;
-        const bool trace = ActiveSmokeCase() != nullptr && attempt < 2;
-        s16 spawnHeight;
-        if (!EEE_ResolveRandomizerVariant(variant.actor, variant.catalogParams, play->sceneNum, room, &spawnHeight)) {
-            if (trace) {
-                SPDLOG_INFO("[EEE smoke] {} rejected by compatibility in scene {} room {}", variant.name,
-                            play->sceneNum, room);
-            }
-            return false;
-        }
-        Vec3f pos{};
-        const bool placed = regional ? FindRegionalPosition(play, origin, variant, spawnHeight, attempt, pos)
-                                     : FindPosition(play, origin, attempt, pos);
-        if (!placed) {
-            if (trace) {
-                SPDLOG_INFO("[EEE smoke] {} had no safe placement near ({}, {}, {})", variant.name, origin.x,
-                            origin.y, origin.z);
-            }
-            return false;
-        }
-        // In the lobby, require a continuous floor within one step of the player's elevation.
-        if (atFireTemple) {
-            for (int sample = 1; sample <= 4; ++sample) {
-                const float fraction = sample / 4.0f;
-                const float x = origin.x + fraction * (pos.x - origin.x);
-                const float z = origin.z + fraction * (pos.z - origin.z);
-                float floorY;
-                if (!GroundAt(play, x, z, origin.y, floorY) || std::fabs(floorY - origin.y) > 18.0f) {
-                    return false;
-                }
-            }
-        }
-        Actor* extra = Actor_Spawn(&play->actorCtx, play, variant.actor, pos.x, pos.y, pos.z, 0, 0, 0, variant.params);
-        if (extra == nullptr && trace) {
-            SPDLOG_INFO("[EEE smoke] {} native actor spawn returned null", variant.name);
-        }
-        TrackExtra(play, extra, variant);
-        if (atFireTemple) {
-            lobbyStalfos.actor = extra;
-        }
-        if (extra != nullptr && regional) {
-            const int target = slot == EEE::SpawnSlot::Primary ? primary : secondary;
-            SPDLOG_INFO("[EEE region] scene={} {} {}/{} spawned", play->sceneNum, variant.name,
-                        budget.Spawned(slot) + 1, target);
-        }
-        if (play->sceneNum == SCENE_LAKE_HYLIA && extra == nullptr) {
-            osSyncPrintf("[EEE] Lake Hylia actor spawn rejected on attempt %d\n", attempt + 1);
-        }
-        return extra != nullptr;
-    };
-    if (atFireTemple) {
-        lobbyStalfos.visit.Tick(trySpawn);
-    } else {
-        budget.Tick(primary, secondary, true, trySpawn,
-                    regional ? EEE::RetryPolicy::UntilTarget : EEE::RetryPolicy::Bounded);
-    }
 }
 
 void UpdateLocalSmoke() {
@@ -2294,18 +2179,6 @@ void UpdateLocalSmoke() {
     if (catalogSize != 59) {
         finished = true;
         SPDLOG_ERROR("[EEE smoke] FAIL catalog size {}", catalogSize);
-        return;
-    }
-    if (test.scene == SCENE_FIRE_TEMPLE) {
-        const Actor* extra = lobbyStalfos.actor;
-        if (extra != nullptr && extra->id == ACTOR_EN_TEST && extra->init == nullptr && extra->update != nullptr) {
-            finished = true;
-            SPDLOG_INFO("[EEE smoke] PASS fire-lobby: extra Stalfos initialized");
-        } else if (stableFrames >= 720) {
-            finished = true;
-            SPDLOG_ERROR("[EEE smoke] FAIL fire-lobby: no live extra Stalfos after {} attempts",
-                         lobbyStalfos.visit.Attempts());
-        }
         return;
     }
     const bool field = test.scene == SCENE_HYRULE_FIELD;
@@ -2401,13 +2274,6 @@ void RegisterHooks() {
                             member.site->territory, ResidentSlotId(member), member.room);
             }
         }
-        for (auto* stalfos : dungeonStalfos) {
-            if (stalfos->actor == defeated) {
-                stalfos->visit.Defeat();
-                SPDLOG_INFO("[EEE dungeon] Extra Stalfos defeated in room {}",
-                            static_cast<int>(stalfos->actor->room));
-            }
-        }
     });
     COND_HOOK(OnActorDestroy, true, [](void* destroyed) {
         if (gPlayState != nullptr && (gPlayState->transitionTrigger != TRANS_TRIGGER_OFF ||
@@ -2461,19 +2327,13 @@ void RegisterHooks() {
             }
         }
         childOwners.erase(static_cast<Actor*>(destroyed));
-        if (chestTrial.extra == destroyed) {
-            chestTrial.extra = nullptr;
-        }
-        for (auto* stalfos : dungeonStalfos) {
-            if (stalfos->actor == destroyed) {
-                stalfos->actor = nullptr;
-                stalfos->visit.Unload();
-            }
-        }
     });
     COND_HOOK(OnSceneInit, true, [](int16_t scene) { EnterScene(scene); });
     COND_HOOK(OnPlayDestroy, true, []() { ResetVisit(); });
     COND_HOOK(OnGameFrameUpdate, true, Update);
+#ifdef _WIN32
+    COND_HOOK(OnPlayDestroy, true, ReleaseEEECursor);
+#endif
     COND_HOOK(OnGameFrameUpdate, ActiveSmokeCase() != nullptr, UpdateLocalSmoke);
 }
 
@@ -2584,7 +2444,13 @@ void RegisterWidgets() {
         .PreFunc(hideWhenDisabled)
         .Options(UIWidgets::IntSliderOptions().Min(1).Max(EEE::MaxActiveLimit).DefaultValue(EEE::DefaultActiveLimit)
                      .Format("%d")
-                     .Tooltip("Caps new expanded enemies in the Field, River and Valley. Engine headroom still applies. Existing enemies leave normally."));
+                     .Tooltip("Caps active expanded enemy actor cost in the overworld and dungeons. Engine headroom still applies. Existing enemies leave normally."));
+#ifdef _WIN32
+    SohGui::mSohMenu->AddWidget(path, "EEE Confine Cursor During Gameplay", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("ExpandedEnemyEncounters.ConfineCursor"))
+        .Options(UIWidgets::CheckboxOptions().DefaultValue(true))
+        .Tooltip("Keeps the cursor in the game while EEE is enabled and mouse aiming is off.");
+#endif
     SohGui::mSohMenu->AddWidget(path, "EEE Field Bosses", WIDGET_CVAR_CHECKBOX)
         .CVar(FieldBossesSetting)
         .PreFunc(hideWhenDisabled)
