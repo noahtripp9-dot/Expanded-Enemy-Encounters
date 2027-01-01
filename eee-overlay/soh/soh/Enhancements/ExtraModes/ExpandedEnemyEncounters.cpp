@@ -1403,7 +1403,7 @@ void PreparePursuer(Actor* actor, PlayState* play) {
     auto* member = FindResident(actor);
     if (member == nullptr || member->actor != actor || member->defeated || actor->init != nullptr ||
         actor->colChkInfo.health == 0) return;
-    if (member->dungeon || member->returning || member->room != play->roomCtx.curRoom.num) return;
+    if (member->dungeonPost != nullptr || member->returning || member->room != play->roomCtx.curRoom.num) return;
     if (!member->alerted && Mobile(*member)) {
         Vec3f eye = actor->world.pos;
         Vec3f target = GET_PLAYER(play)->actor.world.pos;
@@ -1742,7 +1742,7 @@ bool TryAdaptiveJump(PlayState* play, Actor* actor, FieldMember& member, Vec3f t
 s32 MovePursuer(Actor* actor) {
     PlayState* play = gPlayState;
     auto* member = FindResident(actor);
-    if (!play || !member || member->actor != actor || member->dungeon || member->room != play->roomCtx.curRoom.num) return false;
+    if (!play || !member || member->actor != actor || member->dungeonPost != nullptr || member->room != play->roomCtx.curRoom.num) return false;
     const Player* player = GET_PLAYER(play);
     if ((!member->alerted && !member->returning) || member->defeated || actor->colChkInfo.health == 0 ||
         actor->colorFilterTimer != 0 || actor->init != nullptr || play->transitionTrigger != TRANS_TRIGGER_OFF ||
