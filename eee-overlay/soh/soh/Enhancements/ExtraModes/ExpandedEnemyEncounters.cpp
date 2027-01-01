@@ -2448,8 +2448,8 @@ void RegisterWidgets() {
 #ifdef _WIN32
     SohGui::mSohMenu->AddWidget(path, "EEE Confine Cursor During Gameplay", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("ExpandedEnemyEncounters.ConfineCursor"))
-        .Options(UIWidgets::CheckboxOptions().DefaultValue(true))
-        .Tooltip("Keeps the cursor in the game while EEE is enabled and mouse aiming is off.");
+        .Options(UIWidgets::CheckboxOptions().DefaultValue(true)
+                     .Tooltip("Keeps the cursor in the game while EEE is enabled and mouse aiming is off."));
 #endif
     SohGui::mSohMenu->AddWidget(path, "EEE Field Bosses", WIDGET_CVAR_CHECKBOX)
         .CVar(FieldBossesSetting)
